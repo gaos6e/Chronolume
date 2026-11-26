@@ -1091,10 +1091,10 @@ fn apply_usage_event(
             model_provider, model_raw, pricing_model_id, input_tokens,
             fresh_input_tokens, cached_input_tokens, output_tokens, reasoning_tokens,
             total_tokens, estimated_cost_microusd, pricing_revision, integrity_status,
-            cache_write_tokens, cache_write_1h_tokens, reported_cost_microusd
+            cache_write_tokens, cache_write_1h_tokens, reported_cost_microusd, timed_output_tokens
          ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
-            NULLIF(?13, ''), ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, 'complete', ?22, ?23, ?24
+            NULLIF(?13, ''), ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, 'complete', ?22, ?23, ?24, ?25
          )",
         params![
             event_key,
@@ -1121,6 +1121,7 @@ fn apply_usage_event(
             to_i64(event.cache_write_tokens),
             to_i64(event.cache_write_1h_tokens),
             event.reported_cost_microusd,
+            event.timed_output_tokens.map(to_i64),
         ],
     )?;
     if inserted == 0 {
@@ -1343,8 +1344,8 @@ fn apply_activity_segment(
         "INSERT OR IGNORE INTO activity_segments (
             session_id, segment_index, started_at_ms, ended_at_ms, active_ms,
             method, is_estimate, local_date, timezone_id, model_provider,
-            model_raw, pricing_model_id
-         ) VALUES (?1, ?2, ?3, ?4, ?5, 'lifecycle', 0, ?6, ?7, ?8, ?9, ?10)",
+            model_raw, pricing_model_id, exclude_from_tps
+         ) VALUES (?1, ?2, ?3, ?4, ?5, 'lifecycle', 0, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             session_id,
             to_i64(segment.event_ordinal),
@@ -1356,6 +1357,7 @@ fn apply_activity_segment(
             context.model_provider,
             context.model_raw,
             context.pricing_model_id,
+            segment.exclude_from_tps,
         ],
     )?;
     Ok(())
@@ -1624,6 +1626,7 @@ fn recompute_session_summary(
         },
     )?;
     transaction.execute("UPDATE sessions SET
+        timed_output_tokens=CASE WHEN agent='antigravity' THEN (SELECT SUM(timed_output_tokens) FROM usage_events WHERE session_id=?1) END,
         cache_write_tokens=(SELECT COALESCE(SUM(cache_write_tokens),0) FROM session_model_segments WHERE session_id=?1),
         cache_write_1h_tokens=(SELECT COALESCE(SUM(cache_write_1h_tokens),0) FROM session_model_segments WHERE session_id=?1),
         reported_cost_microusd=(SELECT SUM(reported_cost_microusd) FROM session_model_segments WHERE session_id=?1)
@@ -1632,7 +1635,8 @@ fn recompute_session_summary(
         "SELECT COALESCE(SUM(active_ms), 0),
                 COALESCE(SUM(CASE WHEN method = 'lifecycle' THEN 1 ELSE 0 END), 0),
                 COUNT(*), COALESCE(MAX(is_estimate), 1),
-                COALESCE(SUM(CASE WHEN method = 'span_estimate' THEN 1 ELSE 0 END), 0)
+                COALESCE(SUM(CASE WHEN method = 'span_estimate' THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN exclude_from_tps THEN active_ms ELSE 0 END), 0)
          FROM activity_segments
          WHERE session_id = ?1 AND LOWER(TRIM(model_raw)) <> 'codex-auto-review'",
         [session_id],
@@ -1643,6 +1647,7 @@ fn recompute_session_summary(
                 row.get::<_, i64>(2)?,
                 row.get::<_, i64>(3)?,
                 row.get::<_, i64>(4)?,
+                row.get::<_, i64>(5)?,
             ))
         },
     )?;
@@ -1716,7 +1721,7 @@ fn recompute_session_summary(
             model_provider = COALESCE(?14, model_provider),
             primary_model_raw = COALESCE(?15, primary_model_raw),
             primary_pricing_model_id = NULLIF(COALESCE(?16, primary_pricing_model_id), ''),
-            integrity_status = ?17, warning_count = ?18, updated_at_ms = ?19
+            integrity_status = ?17, warning_count = ?18, updated_at_ms = ?19, tps_excluded_ms = ?20
          WHERE id = ?1",
         params![
             session_id,
@@ -1738,6 +1743,7 @@ fn recompute_session_summary(
             integrity,
             to_i64(outcome.parse_failures),
             now_ms(),
+            activity.5,
         ],
     )?;
     Ok(())
@@ -1783,7 +1789,7 @@ fn rebuild_session_daily(
             active_ms, input_tokens, fresh_input_tokens, cached_input_tokens,
             output_tokens, reasoning_tokens, total_tokens, priced_cost_microusd,
             priced_event_count, unpriced_event_count, last_activity_at_ms,
-            cache_write_tokens, cache_write_1h_tokens, reported_cost_microusd
+            cache_write_tokens, cache_write_1h_tokens, reported_cost_microusd, timed_output_tokens
          )
          SELECT e.session_id, e.local_date, e.timezone_id,
                 MIN(e.day_start_utc_ms), MAX(e.day_end_utc_ms), s.workspace_id,
@@ -1797,7 +1803,7 @@ fn rebuild_session_daily(
                           AND NOT (LOWER(e.model_provider) = 'openai'
                                    AND LOWER(e.model_raw) = 'codex-auto-review')
                          THEN 1 ELSE 0 END),
-                MAX(e.occurred_at_ms), SUM(e.cache_write_tokens), SUM(e.cache_write_1h_tokens), SUM(e.reported_cost_microusd)
+                MAX(e.occurred_at_ms), SUM(e.cache_write_tokens), SUM(e.cache_write_1h_tokens), SUM(e.reported_cost_microusd), SUM(e.timed_output_tokens)
          FROM usage_events e JOIN sessions s ON s.id = e.session_id
          WHERE e.session_id = ?1 AND LOWER(TRIM(e.model_raw)) <> 'codex-auto-review'
          GROUP BY e.session_id, e.local_date, e.timezone_id, s.workspace_id,
@@ -1813,7 +1819,7 @@ fn rebuild_session_daily(
     let segments = {
         let mut statement = transaction.prepare(
             "SELECT started_at_ms, ended_at_ms, active_ms, model_provider,
-                    model_raw, COALESCE(pricing_model_id, '')
+                    model_raw, COALESCE(pricing_model_id, ''), exclude_from_tps
              FROM activity_segments
              WHERE session_id = ?1 AND LOWER(TRIM(model_raw)) <> 'codex-auto-review'
              ORDER BY started_at_ms",
@@ -1827,6 +1833,7 @@ fn rebuild_session_daily(
                     row.get::<_, String>(3)?,
                     row.get::<_, String>(4)?,
                     row.get::<_, String>(5)?,
+                    row.get::<_, bool>(6)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?
@@ -1839,12 +1846,13 @@ fn rebuild_session_daily(
                     workspace_id, model_provider, model_raw, pricing_model_id, archived,
                     active_ms, input_tokens, fresh_input_tokens, cached_input_tokens,
                     output_tokens, reasoning_tokens, total_tokens, priced_cost_microusd,
-                    priced_event_count, unpriced_event_count, last_activity_at_ms
+                    priced_event_count, unpriced_event_count, last_activity_at_ms, tps_excluded_ms
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
-                           ?11, 0, 0, 0, 0, 0, 0, 0, 0, 0, ?12)
+                           ?11, 0, 0, 0, 0, 0, 0, 0, 0, 0, ?12, ?13)
                  ON CONFLICT(session_id, local_date, timezone_id, model_provider,
                              model_raw, pricing_model_id, archived)
                  DO UPDATE SET active_ms = active_ms + excluded.active_ms,
+                               tps_excluded_ms = tps_excluded_ms + excluded.tps_excluded_ms,
                                last_activity_at_ms = MAX(last_activity_at_ms, excluded.last_activity_at_ms)",
                 params![
                     session_id,
@@ -1859,6 +1867,7 @@ fn rebuild_session_daily(
                     session_scope.1,
                     piece.active_ms,
                     piece.ended_at_ms,
+                    if segment.6 { piece.active_ms } else { 0 },
                 ],
             )?;
         }

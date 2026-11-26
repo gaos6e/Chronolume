@@ -11,7 +11,7 @@ pub use sync_runs::SyncRunProgress;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use r2d2::{Pool, PooledConnection};
+use r2d2::{ManageConnection, Pool, PooledConnection};
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
@@ -71,6 +71,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
         14,
         include_str!("../../migrations/0014_agent_workspaces.sql"),
     ),
+    (
+        15,
+        include_str!("../../migrations/0015_native_timed_output.sql"),
+    ),
 ];
 
 /// v2 分析库的深 Module。连接配置、迁移、池化和事务策略留在实现内部。
@@ -94,15 +98,17 @@ impl UsageStore {
                     | OpenFlags::SQLITE_OPEN_FULL_MUTEX,
             )
             .with_init(configure_connection);
+        // Open and migrate directly so startup retains SQLite's extended error code.
+        // r2d2 retries connection errors and eventually reports only a pool timeout.
+        let mut first = manager.connect()?;
+        Self::migrate(&mut first)?;
         let pool = Pool::builder()
             .max_size(6)
             .min_idle(Some(1))
             .connection_timeout(Duration::from_secs(5))
             .build(manager)?;
 
-        let store = Self { pool, path };
-        store.migrate()?;
-        Ok(store)
+        Ok(Self { pool, path })
     }
 
     #[cfg(test)]
@@ -113,7 +119,7 @@ impl UsageStore {
             pool,
             path: PathBuf::from(":memory:"),
         };
-        store.migrate()?;
+        Self::migrate(&mut *store.connection()?)?;
         Ok(store)
     }
 
@@ -171,8 +177,7 @@ impl UsageStore {
         self.pool.get().map_err(AppError::from)
     }
 
-    fn migrate(&self) -> AppResult<()> {
-        let mut connection = self.connection()?;
+    fn migrate(connection: &mut Connection) -> AppResult<()> {
         connection.execute_batch(
             "CREATE TABLE IF NOT EXISTS schema_migrations (
                 version INTEGER PRIMARY KEY,
@@ -352,7 +357,7 @@ mod tests {
             }
             drop(connection);
             let store = UsageStore::open(&path).unwrap();
-            assert_eq!(store.schema_version().unwrap(), 14);
+            assert_eq!(store.schema_version().unwrap(), 15);
             assert_eq!(store.app_setting("builtin-pricing-revision").unwrap(), None);
             store.with_reader(|connection| {
                 let summary:(i64,i64,i64,i64)=connection.query_row("SELECT total_tokens,active_ms,priced_cost_microusd,session_count FROM daily_usage_rollups WHERE model_raw='deepseek-v4.1-flash'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
@@ -421,7 +426,7 @@ mod tests {
         }
         drop(connection);
         let store = UsageStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 14);
+        assert_eq!(store.schema_version().unwrap(), 15);
         store.with_reader(|connection| {
             assert_eq!(connection.query_row("SELECT primary_model_raw FROM sessions WHERE id='mixed'",[],|r|r.get::<_,String>(0))?,"gpt-6.1-sol");
             let daily:(i64,i64,i64,i64,i64)=connection.query_row("SELECT total_tokens,active_ms,priced_cost_microusd,cache_write_tokens,reported_cost_microusd FROM session_daily_usage WHERE session_id='mixed' AND model_raw='gpt-6.1-sol'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
@@ -456,7 +461,7 @@ mod tests {
     fn creates_required_schema_and_passes_integrity_check() {
         let store = UsageStore::open_in_memory().expect("open test database");
 
-        assert_eq!(store.schema_version().expect("schema version"), 14);
+        assert_eq!(store.schema_version().expect("schema version"), 15);
         assert!(store.integrity_check().expect("integrity check"));
 
         let required = [
@@ -670,7 +675,7 @@ mod tests {
         }
         drop(connection);
         let store = UsageStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 14);
+        assert_eq!(store.schema_version().unwrap(), 15);
         store.with_reader(|connection| {
             for agent in ["codex","claude","opencode"] {
                 let session:(i64,i64,i64) = connection.query_row("SELECT total_tokens,cache_write_tokens,reported_cost_microusd FROM sessions WHERE agent=?1",[agent],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?)))?;
@@ -778,7 +783,7 @@ mod tests {
         connection.execute_batch("INSERT INTO source_files (source_key, relative_path, source_kind, file_size, mtime_ns, prefix_hash, parser_version, safe_offset, complete_line_offset, open_task_turn_id, open_task_started_at_ms) VALUES ('jsonl:existing', 'sessions/existing.jsonl', 'session', 1000, 1, 'hash', 10, 123, 123, 'existing-turn', 1000);").unwrap();
         drop(connection);
         let store = UsageStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 14);
+        assert_eq!(store.schema_version().unwrap(), 15);
         let checkpoint = store.source_checkpoints().unwrap().remove(0);
         assert_eq!(checkpoint.cursor.safe_offset, 123);
         assert_eq!(checkpoint.parser_version, 10);
@@ -806,7 +811,7 @@ mod tests {
         connection.execute_batch("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at_ms INTEGER NOT NULL) STRICT; INSERT INTO schema_migrations VALUES (2, 'migration_0002', 0); INSERT INTO source_files (source_key, relative_path, source_kind, file_size, mtime_ns, prefix_hash, parser_version, safe_offset, complete_line_offset, open_task_turn_id, open_task_started_at_ms, contains_embedded_history) VALUES ('jsonl:existing', 'sessions/existing.jsonl', 'session', 1000, 1, 'hash', 8, 123, 123, 'existing-turn', 1000, 1);").unwrap();
         drop(connection);
         let store = UsageStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 14);
+        assert_eq!(store.schema_version().unwrap(), 15);
         let checkpoint = store.source_checkpoints().unwrap().remove(0);
         assert_eq!(checkpoint.cursor.safe_offset, 123);
         assert_eq!(
@@ -847,7 +852,7 @@ mod tests {
         drop(connection);
 
         let store = UsageStore::open(&path).expect("migrate store");
-        assert_eq!(store.schema_version().expect("schema version"), 14);
+        assert_eq!(store.schema_version().expect("schema version"), 15);
         store
             .with_reader(|connection| {
                 let column_exists: i64 = connection.query_row(

@@ -1,3 +1,5 @@
+mod timing;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, ErrorKind};
@@ -66,14 +68,8 @@ fn workspace(raw: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-// Only project indexing metadata. Titles, previews, raw summaries and the FTS tables
-// contain conversation text and are not needed for attribution.
-fn summaries(root: &Path, session: Option<&str>) -> AppResult<BTreeMap<String, Summary>> {
-    let path = root.join("conversation_summaries.db");
-    if !path.try_exists()? {
-        return Ok(BTreeMap::new());
-    }
-    let mut uri = reqwest::Url::from_file_path(&path).map_err(|_| AppError::filesystem())?;
+fn open_readonly(path: &Path) -> AppResult<Connection> {
+    let mut uri = reqwest::Url::from_file_path(path).map_err(|_| AppError::filesystem())?;
     // SQLite can create WAL/SHM files even on a read-only database handle. Read
     // checkpointed metadata without sidecars, or join an existing live WAL read-only.
     let live_wal = path.with_extension("db-shm").is_file()
@@ -86,10 +82,20 @@ fn summaries(root: &Path, session: Option<&str>) -> AppResult<BTreeMap<String, S
     } else {
         "mode=ro&immutable=1"
     }));
-    let db = Connection::open_with_flags(
+    Ok(Connection::open_with_flags(
         uri.as_str(),
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-    )?;
+    )?)
+}
+
+// Only project indexing metadata. Titles, previews, raw summaries and the FTS tables
+// contain conversation text and are not needed for attribution.
+fn summaries(root: &Path, session: Option<&str>) -> AppResult<BTreeMap<String, Summary>> {
+    let path = root.join("conversation_summaries.db");
+    if !path.try_exists()? {
+        return Ok(BTreeMap::new());
+    }
+    let db = open_readonly(&path)?;
     let mut columns = db.prepare("SELECT name FROM pragma_table_info('conversation_summaries')")?;
     let columns = columns
         .query_map([], |r| r.get::<_, String>(0))?
@@ -126,12 +132,23 @@ fn summaries(root: &Path, session: Option<&str>) -> AppResult<BTreeMap<String, S
 #[derive(Default)]
 struct Conversation {
     files: BTreeSet<(u128, PathBuf)>,
+    timing_dbs: BTreeMap<PathBuf, PathBuf>,
     summary: Summary,
 }
 
 impl Conversation {
-    fn add(&mut self, path: PathBuf, summary: Option<Summary>) -> AppResult<()> {
+    fn add(
+        &mut self,
+        root: &Path,
+        id: &str,
+        path: PathBuf,
+        summary: Option<Summary>,
+    ) -> AppResult<()> {
         let stamp = modified_ns(&fs::metadata(&path)?);
+        let db = root.join("conversations").join(format!("{id}.db"));
+        if db.try_exists()? {
+            self.timing_dbs.insert(path.clone(), db);
+        }
         self.files.insert((stamp, path));
         if let Some(meta) = summary {
             self.summary.cwd = self.summary.cwd.take().or(meta.cwd);
@@ -143,13 +160,18 @@ impl Conversation {
     fn change(&self, id: &str) -> AppResult<SourceChange> {
         let mut bytes = 0;
         let mut hash = blake3::Hasher::new();
-        for (stamp, path) in &self.files {
-            let size = fs::metadata(path)?.len();
+        for (_, path) in &self.files {
+            let metadata = fs::metadata(path)?;
+            let size = metadata.len();
+            let stamp = modified_ns(&metadata);
             bytes += size;
             hash.update(path.as_os_str().as_encoded_bytes());
             hash.update(&size.to_le_bytes());
             hash.update(&stamp.to_le_bytes());
             hash.update(prefix_hash(path)?.as_bytes());
+        }
+        for db in self.timing_dbs.values() {
+            timing::fingerprint(db, &mut hash)?;
         }
         for value in [&self.summary.cwd, &self.summary.parent] {
             hash.update(value.as_deref().unwrap_or_default().as_bytes());
@@ -192,7 +214,10 @@ pub(super) fn discover(roots: &[PathBuf]) -> AppResult<Vec<SourceChange>> {
                     .into_string()
                     .map_err(|_| AppError::filesystem())?;
                 let summary = metadata.remove(&id);
-                sessions.entry(id).or_default().add(path, summary)?;
+                sessions
+                    .entry(id.clone())
+                    .or_default()
+                    .add(root, &id, path, summary)?;
             }
         }
     }
@@ -224,6 +249,7 @@ fn read_steps(
     path: &Path,
     id: &str,
     snapshot: &mut Snapshot,
+    planners: &mut BTreeMap<u64, Option<u64>>,
     cancel: &AtomicBool,
 ) -> AppResult<()> {
     let mut reader = BufReader::new(File::open(path)?);
@@ -257,6 +283,7 @@ fn read_steps(
         if step.kind != "PLANNER_RESPONSE" {
             continue;
         }
+        planners.insert(step.step_index, step.output_tokens);
         let key = format!("{id}:{}", step.step_index);
         let tokens = (step.input_tokens.is_some()
             || step.cache_read_tokens.is_some()
@@ -305,7 +332,7 @@ pub(super) fn stream(
     let mut session = Conversation::default();
     for root in roots {
         if let Some(path) = transcript(&root.join("brain").join(id))? {
-            session.add(path, summaries(root, Some(id))?.remove(id))?;
+            session.add(root, id, path, summaries(root, Some(id))?.remove(id))?;
         }
     }
     // A concurrent deletion or directory switch must not replace history with an empty snapshot.
@@ -316,12 +343,30 @@ pub(super) fn stream(
         ));
     }
     let mut snapshot = Snapshot {
-        cwd: session.summary.cwd,
-        parent: session.summary.parent,
+        cwd: session.summary.cwd.clone(),
+        parent: session.summary.parent.clone(),
         ..Default::default()
     };
-    for (_, path) in session.files {
-        read_steps(&path, id, &mut snapshot, cancel)?;
+    let mut planners = BTreeMap::new();
+    let mut timing = timing::Ledger::default();
+    for (_, path) in &session.files {
+        read_steps(path, id, &mut snapshot, &mut planners, cancel)?;
+        if let Some(db) = session.timing_dbs.get(path) {
+            timing.read(db, &mut snapshot, cancel)?;
+        }
     }
-    snapshot.emit(change, sink, cancel)
+    let samples = timing.apply(id, &planners, &mut snapshot);
+    if session.change(id)?.prefix_hash != change.prefix_hash {
+        return Err(AppError::new(
+            "antigravity_source_changed",
+            "Antigravity 会话已更改，请重新同步",
+        ));
+    }
+    let mut outcome = snapshot.emit(change, sink, cancel)?;
+    for sample in samples {
+        check_cancel(cancel)?;
+        sink(ParsedRecord::FirstTokenLatency(sample))?;
+        outcome.records_emitted += 1;
+    }
+    Ok(outcome)
 }

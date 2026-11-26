@@ -220,6 +220,7 @@ pub struct ModelChanged {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageEvent {
+    pub timed_output_tokens: Option<u64>,
     pub cache_write_tokens: u64,
     pub cache_write_1h_tokens: u64,
     pub reported_cost_microusd: Option<i64>,
@@ -250,6 +251,7 @@ pub struct FirstTokenLatency {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActivitySegment {
+    pub exclude_from_tps: bool,
     pub byte_offset: u64,
     pub event_ordinal: u64,
     pub started_at_ms: i64,

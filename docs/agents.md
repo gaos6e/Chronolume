@@ -91,6 +91,12 @@ Token 以 `model_usage` 为唯一来源，每个原生请求 ID 计入一次，�
 
 会话 ID 与 `step_index` 共同标识一次模型步骤。跨客户端副本按文件修改时间从早到晚合并。同一步骤出现多次时取最后一条记录，支持向下修正。对 `PLANNER_RESPONSE` 分别统计 `input_tokens`（新增输入）、`cache_read_tokens`（缓存读取）和 `output_tokens`，总量为三者之和。工具按该步骤中每个具名调用分别计数。模型使用日志中的型号，参考成本按 Chronolume 的价格表计算。[Token 字段口径](https://github.com/vikrant82/agy-token-stats)
 
-可选摘要库 `conversation_summaries.db` 用于关联父会话和工作区。缺少唯一可识别的本地工作区时，会话归入未知工作区。现有日志仅提供步骤时间戳，活跃时长、生成速度和首字延迟显示为 `—`。
+可选摘要库 `conversation_summaries.db` 用于关联父会话和工作区。缺少唯一可识别的本地工作区时，会话归入未知工作区。
+
+同一数据根目录下的 `conversations/<会话 ID>.db` 提供原生计时。Chronolume 将模型步骤的 `created_at` 到 `finished_generating_at` 计为生成区间，缺少生成结束时间时使用 `completed_at`。关联工具使用自己的 `started_at` 和 `completed_at`。同一会话内重叠的时间只计算一次。
+
+TPS 使用有原生生成区间的输出 Token，除以这些步骤及关联工具的活跃秒数。仅有工具计时的步骤仍贡献活跃时长。首字延迟取生成记录的 `time_to_first_token`，每次生成计一个样本。同步时会自动补算可读取的历史计时。缺少相应数据的指标显示为 `—`，Token 和成本仍按会话日志统计。
 
 2026-11-21 在 Windows 桌面版日志上逐会话独立复算，共 8 个会话、74 个带用量的模型步骤、6,016,622 Token、66 次工具调用。再次同步处理 0 个会话，16 份日志、摘要库及其辅助文件的 SHA-256 均保持一致。CLI 与 IDE 目录通过合成样本验证，macOS 尚未进行真机验收。
+
+另用 Windows 桌面版的 29 个会话快照逐会话复核计时。其中 24 个有活跃时长，共有 290 个有效首字延迟样本。活跃时长、TPS 和首字延迟均与独立复算一致。第二次同步处理了 0 个会话，快照中 110 份源文件的 SHA-256 均保持一致。

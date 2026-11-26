@@ -5,9 +5,9 @@ This file is generated from package-lock.json, Cargo.lock, installed package met
 and license files shipped in the resolved package archives. Do not edit it by hand.
 Cargo target audit: x86_64-pc-windows-msvc
 npm production packages: 55
-Cargo resolved packages: 344
+Cargo resolved packages: 348
 package-lock.json SHA-256: C496C50601D7101CA931870527C8FD946C9FFB5E2BA75B8F339EDBA406F9F888
-Cargo.lock SHA-256: 212C9967AB131E0E8DB46C80B34FC4EE95606C3F0D3AD25B1A747560037C1E1D
+Cargo.lock SHA-256: 7419B53B73F7F4E35E2D699068C2122E69BBB7E9706C3F0DFDBD7582721FA970
 
 PACKAGE INVENTORY
 -----------------
@@ -78,6 +78,7 @@ cargo:dtor@0.3.0 | Apache-2.0 OR MIT
 cargo:dtor-proc-macro@0.0.6 | Apache-2.0 OR MIT
 cargo:dunce@1.0.5 | CC0-1.0 OR MIT-0 OR Apache-2.0
 cargo:dyn-clone@1.0.20 | MIT OR Apache-2.0
+cargo:either@1.19.0 | MIT OR Apache-2.0
 cargo:embed-resource@3.0.11 | MIT
 cargo:equivalent@1.0.2 | Apache-2.0 OR MIT
 cargo:erased-serde@0.4.10 | MIT OR Apache-2.0
@@ -133,6 +134,7 @@ cargo:indexmap@1.9.3 | Apache-2.0 OR MIT
 cargo:indexmap@2.14.0 | Apache-2.0 OR MIT
 cargo:infer@0.19.0 | MIT
 cargo:ipnet@2.12.0 | MIT OR Apache-2.0
+cargo:itertools@0.15.0 | MIT OR Apache-2.0
 cargo:itoa@1.0.18 | MIT OR Apache-2.0
 cargo:jobserver@0.1.35 | MIT OR Apache-2.0
 cargo:json-patch@3.0.1 | MIT/Apache-2.0
@@ -175,6 +177,8 @@ cargo:ppv-lite86@0.2.21 | MIT OR Apache-2.0
 cargo:precomputed-hash@0.1.1 | MIT
 cargo:proc-macro-crate@3.5.0 | MIT OR Apache-2.0
 cargo:proc-macro2@1.0.106 | MIT OR Apache-2.0
+cargo:prost@0.14.6 | Apache-2.0
+cargo:prost-derive@0.14.6 | Apache-2.0
 cargo:ptr_meta@0.1.4 | MIT
 cargo:ptr_meta_derive@0.1.4 | MIT
 cargo:quick-xml@0.38.4 | MIT
@@ -8450,8 +8454,8 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ----- SHA-256 954F335B8BAF5E1A5748B3A1BF6EEB2EC0B28AE19813F02063D64BE005765A76 -----
-Packages: cargo:ahash@0.7.8, cargo:arrayvec@0.7.8, cargo:atomic-waker@1.1.2, cargo:autocfg@1.5.1, cargo:base64@0.22.1, cargo:bitflags@1.3.2, cargo:bitflags@2.13.0, cargo:camino@1.2.4, cargo:cc@1.2.66, cargo:cfg-if@1.0.4, cargo:crossbeam-channel@0.5.16, cargo:crossbeam-utils@0.8.22, cargo:displaydoc@0.2.6, cargo:equivalent@1.0.2, cargo:fastrand@2.4.1, cargo:find-msvc-tools@0.1.9, cargo:flate2@1.1.9, cargo:fnv@1.0.7, cargo:form_urlencoded@1.2.2, cargo:glob@0.3.3, cargo:hashbrown@0.12.3, cargo:hashbrown@0.16.1, cargo:hashbrown@0.17.1, cargo:heck@0.5.0, cargo:html5ever@0.38.0, cargo:httparse@1.10.1, cargo:hyper-tls@0.6.0, cargo:idna_adapter@1.2.1, cargo:idna@1.1.0, cargo:indexmap@1.9.3, cargo:indexmap@2.14.0, cargo:jobserver@0.1.35, cargo:keyboard-types@0.7.0, cargo:lock_api@0.4.14, cargo:log@0.4.33, cargo:markup5ever@0.38.0, cargo:mime@0.3.17, cargo:muda@0.19.3, cargo:num-traits@0.2.19, cargo:once_cell@1.21.4, cargo:parking_lot_core@0.9.12, cargo:parking_lot@0.12.5, cargo:percent-encoding@2.3.2, cargo:pkg-config@0.3.33, cargo:png@0.17.16, cargo:regex-automata@0.4.15, cargo:regex-syntax@0.8.11, cargo:regex@1.13.0, cargo:rustc_version@0.4.1, cargo:scopeguard@1.2.0, cargo:serde_with_macros@3.17.0, cargo:serde_with@3.17.0, cargo:servo_arc@0.4.3, cargo:smallvec@1.15.2, cargo:socket2@0.6.4, cargo:stable_deref_trait@1.2.1, cargo:string_cache_codegen@0.6.1, cargo:string_cache@0.9.0, cargo:syn@1.0.109, cargo:tempfile@3.27.0, cargo:tendril@0.5.1, cargo:tray-icon@0.24.1, cargo:unicode-segmentation@1.13.3, cargo:url@2.5.8, cargo:uuid@1.23.4, cargo:vcpkg@0.2.15, cargo:version_check@0.9.5, cargo:web_atoms@0.2.5, cargo:window-vibrancy@0.6.0, cargo:wry@0.55.1
-Source files: LICENSE-APACHE
+Packages: cargo:ahash@0.7.8, cargo:arrayvec@0.7.8, cargo:atomic-waker@1.1.2, cargo:autocfg@1.5.1, cargo:base64@0.22.1, cargo:bitflags@1.3.2, cargo:bitflags@2.13.0, cargo:camino@1.2.4, cargo:cc@1.2.66, cargo:cfg-if@1.0.4, cargo:crossbeam-channel@0.5.16, cargo:crossbeam-utils@0.8.22, cargo:displaydoc@0.2.6, cargo:either@1.19.0, cargo:equivalent@1.0.2, cargo:fastrand@2.4.1, cargo:find-msvc-tools@0.1.9, cargo:flate2@1.1.9, cargo:fnv@1.0.7, cargo:form_urlencoded@1.2.2, cargo:glob@0.3.3, cargo:hashbrown@0.12.3, cargo:hashbrown@0.16.1, cargo:hashbrown@0.17.1, cargo:heck@0.5.0, cargo:html5ever@0.38.0, cargo:httparse@1.10.1, cargo:hyper-tls@0.6.0, cargo:idna_adapter@1.2.1, cargo:idna@1.1.0, cargo:indexmap@1.9.3, cargo:indexmap@2.14.0, cargo:itertools@0.15.0, cargo:jobserver@0.1.35, cargo:keyboard-types@0.7.0, cargo:lock_api@0.4.14, cargo:log@0.4.33, cargo:markup5ever@0.38.0, cargo:mime@0.3.17, cargo:muda@0.19.3, cargo:num-traits@0.2.19, cargo:once_cell@1.21.4, cargo:parking_lot_core@0.9.12, cargo:parking_lot@0.12.5, cargo:percent-encoding@2.3.2, cargo:pkg-config@0.3.33, cargo:png@0.17.16, cargo:prost-derive@0.14.6, cargo:prost@0.14.6, cargo:regex-automata@0.4.15, cargo:regex-syntax@0.8.11, cargo:regex@1.13.0, cargo:rustc_version@0.4.1, cargo:scopeguard@1.2.0, cargo:serde_with_macros@3.17.0, cargo:serde_with@3.17.0, cargo:servo_arc@0.4.3, cargo:smallvec@1.15.2, cargo:socket2@0.6.4, cargo:stable_deref_trait@1.2.1, cargo:string_cache_codegen@0.6.1, cargo:string_cache@0.9.0, cargo:syn@1.0.109, cargo:tempfile@3.27.0, cargo:tendril@0.5.1, cargo:tray-icon@0.24.1, cargo:unicode-segmentation@1.13.3, cargo:url@2.5.8, cargo:uuid@1.23.4, cargo:vcpkg@0.2.15, cargo:version_check@0.9.5, cargo:web_atoms@0.2.5, cargo:window-vibrancy@0.6.0, cargo:wry@0.55.1
+Source files: LICENSE, LICENSE-APACHE
 
 Apache License
                         Version 2.0, January 2004
@@ -14207,7 +14211,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   defined by the Mozilla Public License, v. 2.0.
 
 ----- SHA-256 FDD1C2117BCF8157D1D013D0953C0A7E6E5FAB73DF9E36773CD77634428568EB -----
-Packages: cargo:serde_with_macros@3.17.0, cargo:serde_with@3.17.0
+Packages: cargo:either@1.19.0, cargo:itertools@0.15.0, cargo:serde_with_macros@3.17.0, cargo:serde_with@3.17.0
 Source files: LICENSE-MIT
 
 Copyright (c) 2015

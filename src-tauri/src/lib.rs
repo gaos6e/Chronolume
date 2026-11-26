@@ -12,121 +12,18 @@ pub mod query;
 pub mod source;
 pub mod store;
 
-use std::sync::Arc;
+mod startup;
 
-use commands::RuntimeState;
-use export::UsageExporter;
-use indexer::{SyncMode, UsageIndexer, system_timezone};
-use platform::resolve_analysis_database;
-use pricing::BUILTIN_PRICING_REVISION;
-use pricing_update::PriceUpdateService;
-use source::agents::{MultiAgentSource, SourceSettings};
-use store::UsageStore;
+#[cfg(target_os = "macos")]
 use tauri::{Emitter, Manager};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
-            let database_path = resolve_analysis_database(&app.path().local_data_dir()?)
-                .map_err(|error| Box::<dyn std::error::Error>::from(error.to_string()))?;
-            let store = UsageStore::open(database_path)
-                .map_err(|error| Box::<dyn std::error::Error>::from(error.to_string()))?;
-            let store = Arc::new(store);
-            let timezone = system_timezone();
-            store
-                .seed_builtin_prices()
-                .map_err(|error| Box::<dyn std::error::Error>::from(error.to_string()))?;
-            let pricing_marker = store
-                .app_setting("builtin-pricing-revision")
-                .map_err(|error| Box::<dyn std::error::Error>::from(error.to_string()))?;
-            let expected_pricing_marker = BUILTIN_PRICING_REVISION.to_string();
-            if pricing_marker.as_deref() != Some(expected_pricing_marker.as_str()) {
-                // The November 17 catalog introduced request-level brackets. Later
-                // flat-rate additions can be priced from permanent token summaries.
-                if pricing_marker
-                    .and_then(|s| s.parse::<i64>().ok())
-                    .unwrap_or(0)
-                    < 2_026_111_701
-                {
-                    store
-                        .refresh_official_pricing_sources()
-                        .map_err(|error| Box::<dyn std::error::Error>::from(error.to_string()))?;
-                }
-                store
-                    .reprice_all(timezone)
-                    .map_err(|error| Box::<dyn std::error::Error>::from(error.to_string()))?;
-                store
-                    .save_app_setting("builtin-pricing-revision", &expected_pricing_marker)
-                    .map_err(|error| Box::<dyn std::error::Error>::from(error.to_string()))?;
-            }
-            let pricing = store
-                .pricing_catalog()
-                .map_err(|error| Box::<dyn std::error::Error>::from(error.to_string()))?;
-            let initial_mode = if store
-                .source_checkpoints()
-                .map_err(|error| Box::<dyn std::error::Error>::from(error.to_string()))?
-                .is_empty()
-            {
-                SyncMode::Initial
-            } else {
-                SyncMode::Incremental
-            };
-            let source_settings = store
-                .app_setting("source-settings")
-                .map_err(|error| Box::<dyn std::error::Error>::from(error.to_string()))?
-                .map(|value| serde_json::from_str::<SourceSettings>(&value))
-                .transpose()?
-                .unwrap_or_default();
-            let sources = Arc::new(MultiAgentSource::new(source_settings));
-            let idle_gap_ms = store
-                .app_setting("activity")
-                .ok()
-                .flatten()
-                .and_then(|value| serde_json::from_str::<serde_json::Value>(&value).ok())
-                .and_then(|value| {
-                    value
-                        .get("idleGapMinutes")
-                        .and_then(serde_json::Value::as_u64)
-                })
-                .unwrap_or(30)
-                .clamp(1, 240)
-                * 60
-                * 1000;
-            let indexer = Arc::new(UsageIndexer::new(
-                Arc::clone(&store),
-                sources.clone(),
-                pricing,
-                timezone,
-                idle_gap_ms,
-            ));
-            let query = Arc::new(query::UsageQuery::new(Arc::clone(&store), timezone));
-            let exporter = Arc::new(UsageExporter::new(Arc::clone(&query)));
-            app.manage(RuntimeState {
-                sources,
-                store: Arc::clone(&store),
-                indexer: Arc::clone(&indexer),
-                query,
-                price_updates: Arc::new(PriceUpdateService::default()),
-                exporter,
-            });
-            let app_handle = app.handle().clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                let result = indexer.sync(initial_mode);
-                match result {
-                    Ok(status) => {
-                        let _ = app_handle.emit("usage-sync-completed", status);
-                    }
-                    Err(error) => {
-                        let _ = app_handle.emit("usage-sync-failed", error);
-                    }
-                }
-            });
-            Ok(())
-        })
+        .manage(startup::StartupLock::default())
         .invoke_handler(tauri::generate_handler![
-            commands::get_bootstrap_status,
+            startup::get_bootstrap_status,
             commands::get_sync_status,
             commands::get_dashboard,
             commands::get_workspaces,
@@ -167,7 +64,21 @@ pub fn run() {
         if matches!(event, tauri::RunEvent::Reopen { .. }) {
             show_main_window(app_handle);
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        if let tauri::RunEvent::WindowEvent {
+            label,
+            event: tauri::WindowEvent::CloseRequested { api, .. },
+            ..
+        } = &event
+        {
+            if label == "main" {
+                // DestroyWindow can synchronously re-enter Tao while WebView2 is being
+                // dropped. Queue the application exit after this close callback returns.
+                api.prevent_close();
+                app_handle.exit(0);
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let _ = (app_handle, event);
     });
 }

@@ -100,7 +100,7 @@ Chronolume 是为 **Codex、Claude Code、OpenCode、DeepSeek Harness、WorkBudd
 <details>
 <summary><strong>模型与成本</strong> · 对比模型用量、缓存与平均 TPS</summary>
 
-查看模型分布、缓存命中率、估算成本和平均每百万 Token 成本。平均 TPS 使用有计时记录的数据，按活跃时长加权，包含工具调用等等待时间。平均首字延迟使用日志原生的每轮首次响应计时，按有效轮次数加权，悬浮可查看样本数；缺少计时的历史轮次不计入。
+查看模型分布、缓存命中率、估算成本和平均每百万 Token 成本。平均 TPS 使用有计时记录的数据，按活跃时长加权，包含工具调用等等待时间。平均首字延迟取原生计时样本的算术平均值，悬浮可查看样本数。Antigravity 按模型生成请求取样。
 
 [![模型与成本：三个演示模型的使用、缓存、TPS 与成本对比](docs/images/chronolume-models.png)](docs/images/chronolume-models.png)
 

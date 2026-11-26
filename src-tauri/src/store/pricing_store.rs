@@ -62,6 +62,8 @@ pub struct RepriceResult {
 
 #[derive(Debug)]
 struct DailyUsageForReprice {
+    tps_excluded_ms: i64,
+    timed_output_tokens: Option<i64>,
     pricing_model_id: String,
     session_id: String,
     local_date: String,
@@ -483,7 +485,7 @@ impl UsageStore {
                             input_tokens, fresh_input_tokens, cached_input_tokens,
                             output_tokens, reasoning_tokens, total_tokens,
                             priced_event_count + unpriced_event_count,
-                            last_activity_at_ms, cache_write_tokens, cache_write_1h_tokens, reported_cost_microusd, pricing_model_id
+                            last_activity_at_ms, cache_write_tokens, cache_write_1h_tokens, reported_cost_microusd, pricing_model_id, timed_output_tokens, tps_excluded_ms
                      FROM session_daily_usage",
                 )?;
                 statement
@@ -509,6 +511,8 @@ impl UsageStore {
                             last_activity_at_ms: row.get(17)?,
                             cache_write_tokens: row.get(18)?, cache_write_1h_tokens: row.get(19)?, reported_cost_microusd: row.get(20)?,
                             pricing_model_id: row.get(21)?,
+                            timed_output_tokens: row.get(22)?,
+                            tps_excluded_ms: row.get(23)?,
                         })
                     })?
                     .collect::<Result<Vec<_>, _>>()?
@@ -542,15 +546,18 @@ impl UsageStore {
                         workspace_id, model_provider, model_raw, pricing_model_id, archived,
                         active_ms, input_tokens, fresh_input_tokens, cached_input_tokens,
                         output_tokens, reasoning_tokens, total_tokens, priced_cost_microusd,
-                        priced_event_count, unpriced_event_count, last_activity_at_ms, cache_write_tokens, cache_write_1h_tokens, reported_cost_microusd
+                        priced_event_count, unpriced_event_count, last_activity_at_ms, cache_write_tokens, cache_write_1h_tokens, reported_cost_microusd, timed_output_tokens, tps_excluded_ms
                      ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
-                               ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
+                               ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
                      ON CONFLICT(session_id, local_date, timezone_id, model_provider,
                                  model_raw, pricing_model_id, archived)
                      DO UPDATE SET
                         day_start_utc_ms = MIN(day_start_utc_ms, excluded.day_start_utc_ms),
                         day_end_utc_ms = MAX(day_end_utc_ms, excluded.day_end_utc_ms),
                         active_ms = active_ms + excluded.active_ms,
+                        tps_excluded_ms = tps_excluded_ms + excluded.tps_excluded_ms,
+                        timed_output_tokens = CASE WHEN timed_output_tokens IS NOT NULL OR excluded.timed_output_tokens IS NOT NULL
+                            THEN COALESCE(timed_output_tokens, 0) + COALESCE(excluded.timed_output_tokens, 0) END,
                         input_tokens = input_tokens + excluded.input_tokens,
                         fresh_input_tokens = fresh_input_tokens + excluded.fresh_input_tokens,
                         cached_input_tokens = cached_input_tokens + excluded.cached_input_tokens,
@@ -586,7 +593,7 @@ impl UsageStore {
                         priced_count,
                         unpriced_count,
                         row.last_activity_at_ms,
-                        row.cache_write_tokens, row.cache_write_1h_tokens, row.reported_cost_microusd,
+                        row.cache_write_tokens, row.cache_write_1h_tokens, row.reported_cost_microusd, row.timed_output_tokens, row.tps_excluded_ms,
                     ],
                 )?;
             }

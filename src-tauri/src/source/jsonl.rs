@@ -385,6 +385,7 @@ fn parse_token_count(
         .clone()
         .unwrap_or_else(|| normalize_model_id(&model_raw).exact);
     vec![ParsedRecord::Usage(UsageEvent {
+        timed_output_tokens: None,
         cache_write_tokens: 0,
         cache_write_1h_tokens: 0,
         reported_cost_microusd: None,
@@ -482,6 +483,7 @@ fn parse_task_end(
     let active_ms = duration_ms.unwrap_or_else(|| (ended_at_ms - started_at_ms) as u64);
     if !matching_open {
         return vec![ParsedRecord::Activity(ActivitySegment {
+            exclude_from_tps: false,
             byte_offset,
             event_ordinal: next_ordinal(cursor),
             started_at_ms,
@@ -498,6 +500,7 @@ fn parse_task_end(
         .into_iter()
         .map(|(interval, active_ms)| {
             ParsedRecord::Activity(ActivitySegment {
+                exclude_from_tps: false,
                 byte_offset,
                 event_ordinal: next_ordinal(cursor),
                 started_at_ms: interval.start,

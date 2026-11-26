@@ -45,7 +45,7 @@ expectMatch(
   read('src-tauri/Cargo.lock'),
   new RegExp(`\\[\\[package\\]\\]\\r?\\nname = "chronolume"\\r?\\nversion = "${escapedVersion}"`),
 );
-expectMatch('App footer fallback', read('ui/src/App.tsx'), new RegExp(`Chronolume \\{bootstrap\\.data\\?\\.appVersion \\?\\? '${escapedVersion}'\\}`));
+expectMatch('App footer fallback', read('ui/src/App.tsx'), new RegExp(`Chronolume \\{bootstrap\\?\\.appVersion \\?\\? '${escapedVersion}'\\}`));
 expectMatch('browser fallback', read('ui/src/api.ts'), new RegExp(`appVersion: '${escapedVersion}-dev'`));
 expectMatch('settings version', read('ui/src/features/settings/SettingsPage.tsx'), new RegExp(`Chronolume ${escapedVersion}`));
 expectMatch('CHANGELOG release heading', read('CHANGELOG.md'), new RegExp(`^## ${escapedVersion}\\b`, 'm'));

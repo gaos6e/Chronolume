@@ -59,6 +59,7 @@ tauri-plugin-dialog = "2.7.1"
 uuid = { version = "1", features = ["v4", "serde"] }
 walkdir = "2"
 zstd = { version = "0.13", default-features = false }
+prost = "0.14"
 
 [dev-dependencies]
 tempfile = "3"

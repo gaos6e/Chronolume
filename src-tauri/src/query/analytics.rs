@@ -508,12 +508,14 @@ impl UsageQuery {
                         s.output_tokens, s.reasoning_tokens, s.estimated_cost_microusd,
                         s.unpriced_event_count, s.archived, s.integrity_status,
                         l.average_latency_ms, COALESCE(l.sample_count, 0),
-                        s.agent, s.parent_session_id, s.cache_write_tokens, s.cache_write_1h_tokens, s.reported_cost_microusd
+                        s.agent, s.parent_session_id, s.cache_write_tokens, s.cache_write_1h_tokens, s.reported_cost_microusd,
+                        {session_tps}
                  FROM sessions s JOIN named_workspaces w ON w.id = s.workspace_id
                  {latency_join}
                  WHERE {condition}
                  ORDER BY {nulls_last}{order} {direction}, s.id ASC LIMIT ? OFFSET ?",
                 provider = canonical_provider_sql("s.model_provider"),
+                session_tps = SESSION_TPS_SQL,
                 latency_join = SESSION_LATENCY_JOIN_SQL,
             );
             let mut paged_values = values;
@@ -566,7 +568,7 @@ impl UsageQuery {
                         FROM session_turn_latencies l JOIN sessions s ON s.id = l.session_id
                     ) d WHERE {condition} GROUP BY d.model_raw
                  ), timed_usage AS (
-                    SELECT d.*, SUM(d.active_ms) OVER (
+                    SELECT d.*, SUM(d.active_ms - d.tps_excluded_ms) OVER (
                         PARTITION BY d.session_id, d.local_date, d.timezone_id,
                                      d.model_provider, d.model_raw, d.archived
                     ) AS model_active_ms
@@ -819,12 +821,14 @@ impl UsageQuery {
                             s.output_tokens, s.reasoning_tokens, s.estimated_cost_microusd,
                             s.unpriced_event_count, s.archived, s.integrity_status,
                             l.average_latency_ms, COALESCE(l.sample_count, 0),
-                        s.agent, s.parent_session_id, s.cache_write_tokens, s.cache_write_1h_tokens, s.reported_cost_microusd
+                        s.agent, s.parent_session_id, s.cache_write_tokens, s.cache_write_1h_tokens, s.reported_cost_microusd,
+                        {session_tps}
                      FROM sessions s JOIN named_workspaces w ON w.id = s.workspace_id
                      {latency_join}
                      WHERE s.id = ?1
                        AND LOWER(TRIM({SESSION_MODEL_SQL})) <> 'codex-auto-review'",
                         provider = canonical_provider_sql("s.model_provider"),
+                        session_tps = SESSION_TPS_SQL,
                         latency_join = SESSION_LATENCY_JOIN_SQL,
                     ),
                     [session_id],
@@ -1049,12 +1053,9 @@ const SESSION_LATENCY_JOIN_SQL: &str = "LEFT JOIN (
 // timed subset for both numerator and denominator.
 // Pricing brackets may split usage and timing into separate rows for the same
 // session/model/day. Eligibility follows that model's timing, not its price ID.
-const MODEL_TPS_SQL: &str = "CAST(SUM(CASE WHEN d.model_active_ms > 0 THEN d.output_tokens ELSE 0 END) AS REAL) \
-                           * 1000.0 / NULLIF(SUM(d.active_ms), 0)";
-
-fn tokens_per_second(output_tokens: i64, active_ms: i64) -> Option<f64> {
-    (active_ms > 0).then(|| output_tokens as f64 * 1000.0 / active_ms as f64)
-}
+const SESSION_TPS_SQL: &str = "CAST(CASE WHEN s.agent = 'antigravity' THEN s.timed_output_tokens ELSE s.output_tokens END AS REAL) * 1000.0 / NULLIF(s.active_ms - s.tps_excluded_ms, 0)";
+const MODEL_TPS_SQL: &str = "CAST(SUM(CASE WHEN d.model_active_ms > 0 THEN CASE WHEN d.agent = 'antigravity' THEN d.timed_output_tokens ELSE d.output_tokens END END) AS REAL) \
+                           * 1000.0 / NULLIF(SUM(d.active_ms - d.tps_excluded_ms), 0)";
 
 fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRow> {
     let model: String = row.get(10)?;
@@ -1083,7 +1084,7 @@ fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRow> {
         cached_input_tokens: row.get(14)?,
         output_tokens: row.get(15)?,
         reasoning_tokens: row.get(16)?,
-        tokens_per_second: tokens_per_second(row.get(15)?, row.get(6)?),
+        tokens_per_second: row.get(28)?,
         average_first_token_latency_ms: row.get(21)?,
         first_token_latency_sample_count: row.get(22)?,
         estimated_cost_microusd: row.get(17)?,
@@ -1136,7 +1137,7 @@ fn session_order(sort: &str) -> &'static str {
         "tokens" => "s.total_tokens",
         "cost" => "s.estimated_cost_microusd",
         "active_time" => "s.active_ms",
-        "tps" => "CAST(s.output_tokens AS REAL) * 1000.0 / NULLIF(s.active_ms, 0)",
+        "tps" => SESSION_TPS_SQL,
         "ttft" => "l.average_latency_ms",
         "started" => "s.started_at_ms",
         _ => "COALESCE(s.ended_at_ms, s.started_at_ms)",
@@ -1531,9 +1532,6 @@ mod tests {
 
     #[test]
     fn tps_uses_output_and_active_milliseconds_and_survives_event_retention() {
-        assert_eq!(tokens_per_second(25, 500), Some(50.0));
-        assert_eq!(tokens_per_second(0, 1000), Some(0.0));
-        assert_eq!(tokens_per_second(100, 0), None);
         let query = tps_query();
         let sessions = query.sessions(&list_query()).unwrap();
         let session = sessions.items.iter().find(|row| row.id == "s1").unwrap();

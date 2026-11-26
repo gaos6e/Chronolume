@@ -36,7 +36,7 @@ import { QueryStatus } from './components/QueryStatus';
 import { errorMessage } from './lib/errors';
 import { invalidateUsageData as invalidateUsageQueries } from './lib/queries';
 import { formatBytes } from './lib/format';
-import type { HeatmapMetric, HeatmapSpan, UsageFilters } from './types';
+import type { BootstrapStatus, HeatmapMetric, HeatmapSpan, UsageFilters } from './types';
 
 const ACTIVE_SYNC_PHASES = new Set(['detecting', 'planning', 'importing', 'rolling_up']);
 
@@ -57,6 +57,37 @@ const DEFAULT_FILTERS: UsageFilters = {
 
 export function App() {
   const { t } = useTranslation();
+  const bootstrap = useQuery({
+    queryKey: ['bootstrap'], queryFn: getBootstrapStatus,
+    retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false, networkMode: 'always',
+  });
+  if (isTauriRuntime() && !bootstrap.data) {
+    const error: unknown = bootstrap.error;
+    const stage = error && typeof error === 'object' && 'stage' in error && typeof error.stage === 'string'
+      ? error.stage : undefined;
+    const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+      ? error.code : undefined;
+    return (
+      <main className="startup-screen">
+        {bootstrap.isFetching || !error ? (
+          <p role="status">{t('正在打开本地分析库…')}</p>
+        ) : (
+          <section className="state-card error-state" role="alert">
+            <h1>{t('Chronolume 启动失败')}</h1>
+            {stage && <strong>{t(stage)}</strong>}
+            <p>{errorMessage(error)}{code && <> · <code>{code}</code></>}</p>
+            {(code?.startsWith('database_databasebusy_') || code?.startsWith('database_databaselocked_') || code === 'database_systemiofailure_1546') && <p>{t('如果另一个 Chronolume 进程正在使用数据库，请关闭它后重试。')}</p>}
+            <button type="button" className="quiet-button" onClick={() => void bootstrap.refetch()}>{t('重试启动')}</button>
+          </section>
+        )}
+      </main>
+    );
+  }
+  return <Workspace bootstrap={bootstrap.data} />;
+}
+
+function Workspace({ bootstrap }: { bootstrap?: BootstrapStatus }) {
+  const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [activePage, setActivePage] = useState<PageId>('overview');
   const [filters, setFilters] = useState<UsageFilters>(DEFAULT_FILTERS);
@@ -71,7 +102,6 @@ export function App() {
   const invalidateUsageData = useCallback(() => {
     invalidateUsageQueries(queryClient);
   }, [queryClient]);
-  const bootstrap = useQuery({ queryKey: ['bootstrap'], queryFn: getBootstrapStatus });
   const preferences = useQuery({ queryKey: ['app-preferences'], queryFn: getAppPreferences });
   const workspaceCatalog = useQuery({ queryKey: ['workspace-catalog'], queryFn: getWorkspaceCatalog });
   const dashboard = useQuery({
@@ -315,9 +345,9 @@ export function App() {
         </Suspense></ErrorBoundary>
 
         <footer className="app-footer">
-          <span>Chronolume {bootstrap.data?.appVersion ?? '2.4.0'}</span>
-          <span>Schema v{bootstrap.data?.schemaVersion ?? '…'}</span>
-          <span>{bootstrap.data ? formatBytes(bootstrap.data.databaseSizeBytes) : '—'} {t('本地索引')}</span>
+          <span>Chronolume {bootstrap?.appVersion ?? '2.4.0'}</span>
+          <span>Schema v{bootstrap?.schemaVersion ?? '…'}</span>
+          <span>{bootstrap ? formatBytes(bootstrap.databaseSizeBytes) : '—'} {t('本地索引')}</span>
           {dashboard.isFetching && <span className="footer-refreshing">{t('正在刷新查询')}</span>}
         </footer>
       </main>

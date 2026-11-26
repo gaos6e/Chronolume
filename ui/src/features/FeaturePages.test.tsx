@@ -218,7 +218,7 @@ describe('feature pages', () => {
     renderPage(<SessionsPage filters={{ ...filters, modelVendors }} />);
 
     expect(await screen.findByText('0.5 token/s')).toBeInTheDocument();
-    expect(screen.getByText('1.25 s')).toHaveAttribute('title', expect.stringContaining('有效轮次：2'));
+    expect(screen.getByText('1.25 s')).toHaveAttribute('title', expect.stringContaining('有效样本：2'));
     expect(screen.getByRole('columnheader', { name: 'TPS' })).toHaveAttribute('title', expect.stringContaining('含推理'));
     fireEvent.change(screen.getByRole('combobox', { name: '排序' }), { target: { value: 'tps' } });
     await waitFor(() => expect(api.getSessions).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -259,7 +259,7 @@ describe('feature pages', () => {
     expect(api.getModels).toHaveBeenCalledWith(expect.objectContaining({ sort: 'name', descending: true }));
     expect(screen.getByRole('columnheader', { name: '平均每百万 Token 成本' })).toBeInTheDocument();
     expect(screen.getByText('12.3 token/s')).toBeInTheDocument();
-    expect(screen.getByText('0 ms')).toHaveAttribute('title', expect.stringContaining('有效轮次：1'));
+    expect(screen.getByText('0 ms')).toHaveAttribute('title', expect.stringContaining('有效样本：1'));
     expect(screen.getByRole('columnheader', { name: '平均 TPS' })).toHaveAttribute('title', expect.stringContaining('按时长加权'));
     fireEvent.change(screen.getByRole('combobox', { name: '排序' }), { target: { value: 'tps' } });
     await waitFor(() => expect(api.getModels).toHaveBeenLastCalledWith(expect.objectContaining({ sort: 'tps', descending: true })));

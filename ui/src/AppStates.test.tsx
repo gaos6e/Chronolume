@@ -208,6 +208,23 @@ describe('App data states', () => {
     expect(screen.getByRole('button', { name: '重试查询' })).toBeInTheDocument();
   });
 
+  it('waits for native startup and retries without issuing dashboard or sync requests early', async () => {
+    nativeRuntime.enabled = true;
+    api.getBootstrapStatus.mockRejectedValueOnce({
+      stage: '打开分析数据库', message: '分析数据库操作失败', code: 'database_systemiofailure_1546',
+    });
+    api.getDashboard.mockResolvedValue(baseSnapshot);
+    renderApp();
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('打开分析数据库');
+    expect(alert).toHaveTextContent('database_systemiofailure_1546');
+    expect(api.getDashboard).not.toHaveBeenCalled();
+    expect(api.getSyncStatus).not.toHaveBeenCalled();
+    fireEvent.click(within(alert).getByRole('button', { name: '重试启动' }));
+    expect(await screen.findByText('真实总 Token')).toBeInTheDocument();
+    expect(api.getBootstrapStatus).toHaveBeenCalledTimes(2);
+  });
+
   it('opens settings when the native macOS Settings menu event is emitted', async () => {
     nativeRuntime.enabled = true;
     api.getDashboard.mockResolvedValue(baseSnapshot);

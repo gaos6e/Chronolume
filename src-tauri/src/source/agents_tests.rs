@@ -314,6 +314,94 @@ fn setup(root: &Path) -> (Arc<UsageStore>, Arc<MultiAgentSource>, UsageIndexer) 
 }
 
 #[test]
+fn antigravity_backfills_native_timing_and_keeps_untimed_output_out_of_tps() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let client = root.join("antigravity");
+    let transcript = client.join("brain/native/.system_generated/logs/transcript.jsonl");
+    let step = |idx, time, output| {
+        json!({
+            "step_index": idx, "created_at": time, "type": "PLANNER_RESPONSE",
+            "model":"test-model", "output_tokens":output
+        })
+    };
+    write_lines(
+        &transcript,
+        &[
+            step(1, "2024-01-01T00:00:00Z", 20),
+            step(3, "2024-01-01T00:05:00Z", 80),
+        ],
+    );
+    let (store, _, indexer) = setup(root);
+    let query = UsageQuery::new(store.clone(), chrono_tz::UTC);
+    let session = || query.session_detail("antigravity:native").unwrap().session;
+    assert_eq!(indexer.sync(SyncMode::Initial).unwrap().file_errors, 0);
+    assert_eq!(session().tokens_per_second, None);
+
+    fs::create_dir(client.join("conversations")).unwrap();
+    let db_path = client.join("conversations/native.db");
+    let db = Connection::open(&db_path).unwrap();
+    // UTC midnight. Planner [0, 2] s and its tool [1, 4] s overlap.
+    // Tool 4 runs for 3 s for an untimed planner. It contributes only to activity.
+    // Generation 9 links both steps to a single 125 ms TTFT sample.
+    db.execute_batch("PRAGMA journal_mode=WAL;
+        CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB);
+        CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB);
+        INSERT INTO steps VALUES (1,X'0a06088081c8ac06820206088281c8ac063a06088281c8ac064206088281c8ac06'),
+                                 (2,X'2200820206088181c8ac064206088481c8ac06'),
+                                 (4,X'220082020608ac83c8ac06420608af83c8ac06');
+        INSERT INTO gen_metadata VALUES (9,X'0a075a0510c0b2cd3b12020102'),(10,X'12020304');").unwrap();
+    let sync = indexer.sync(SyncMode::Incremental).unwrap();
+    assert_eq!(
+        (sync.files_total, sync.file_errors, sync.parse_failures),
+        (1, 0, 0)
+    );
+    let row = session();
+    assert_eq!(
+        (row.active_ms, row.output_tokens, row.tokens_per_second),
+        (7000, 100, Some(5.0))
+    );
+    assert_eq!(
+        (
+            row.first_token_latency_sample_count,
+            row.average_first_token_latency_ms
+        ),
+        (1, Some(125.0))
+    );
+    assert_eq!(indexer.sync(SyncMode::Incremental).unwrap().files_total, 0);
+    store.reprice_all(chrono_tz::UTC).unwrap();
+    let model = query
+        .models(&list(Some("antigravity")))
+        .unwrap()
+        .items
+        .remove(0);
+    assert_eq!(
+        (model.output_tokens, model.average_tokens_per_second),
+        (100, Some(5.0))
+    );
+    assert_eq!(model.average_first_token_latency_ms, Some(125.0));
+
+    // A WAL-only correction, including a genuine zero, replaces the old sample.
+    db.execute_batch("UPDATE gen_metadata SET data=X'0a025a0012020102' WHERE idx=9")
+        .unwrap();
+    assert_eq!(indexer.sync(SyncMode::Incremental).unwrap().files_total, 1);
+    assert_eq!(session().average_first_token_latency_ms, Some(0.0));
+    assert_eq!(session().first_token_latency_sample_count, 1);
+    drop(db);
+    fs::remove_file(db_path).unwrap();
+    assert_eq!(indexer.sync(SyncMode::Incremental).unwrap().files_total, 1);
+    let row = session();
+    assert_eq!(
+        (
+            row.output_tokens,
+            row.tokens_per_second,
+            row.average_first_token_latency_ms
+        ),
+        (100, None, None)
+    );
+}
+
+#[test]
 fn antigravity_imports_three_clients_and_replays_corrected_steps_once() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

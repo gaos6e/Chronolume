@@ -72,6 +72,13 @@ impl Message {
     }
 }
 
+/// Extra native intervals are clipped by the adapter and attributed to their owning message.
+#[derive(Default)]
+pub(super) struct MessageTiming {
+    pub intervals: Vec<(i64, i64)>,
+    pub timed_output_tokens: Option<u64>,
+}
+
 #[derive(Default)]
 pub(super) struct Snapshot {
     pub cwd: Option<String>,
@@ -79,6 +86,7 @@ pub(super) struct Snapshot {
     pub archived: bool,
     pub created: Option<i64>,
     pub messages: BTreeMap<String, Message>,
+    pub timing: BTreeMap<String, MessageTiming>,
     pub parse_failures: u64,
     pub incomplete_tail: bool,
     pub bytes_read: u64,
@@ -94,7 +102,7 @@ impl Snapshot {
     }
 
     pub fn emit(
-        self,
+        mut self,
         change: &SourceChange,
         sink: &mut dyn FnMut(ParsedRecord) -> AppResult<()>,
         cancel: &AtomicBool,
@@ -132,6 +140,7 @@ impl Snapshot {
             archived: self.archived,
         })?;
         let mut seen_tools = HashSet::new();
+        let mut extra_ordinal = messages.len() as u64;
         let mut interval_end = i64::MIN;
         for (index, mut message) in messages.into_iter().enumerate() {
             message.model = canonical_model_name(&message.model);
@@ -148,12 +157,14 @@ impl Snapshot {
                     pricing_model_id: pricing_id.clone(),
                 }))?;
             }
+            let timing = self.timing.remove(&message.id).unwrap_or_default();
             if let Some(tokens) = message.tokens {
                 let input = tokens
                     .fresh
                     .saturating_add(tokens.cached)
                     .saturating_add(tokens.write);
                 emit(ParsedRecord::Usage(UsageEvent {
+                    timed_output_tokens: timing.timed_output_tokens,
                     byte_offset: ordinal,
                     event_ordinal: ordinal,
                     occurred_at_ms: message.timestamp,
@@ -176,6 +187,7 @@ impl Snapshot {
                 let start = start.max(interval_end);
                 if end > start {
                     emit(ParsedRecord::Activity(ActivitySegment {
+                        exclude_from_tps: false,
                         byte_offset: ordinal,
                         event_ordinal: ordinal,
                         started_at_ms: start,
@@ -184,6 +196,17 @@ impl Snapshot {
                     }))?;
                     interval_end = end;
                 }
+            }
+            for (start, end) in timing.intervals {
+                extra_ordinal += 1;
+                emit(ParsedRecord::Activity(ActivitySegment {
+                    exclude_from_tps: timing.timed_output_tokens.is_none(),
+                    byte_offset: ordinal,
+                    event_ordinal: extra_ordinal,
+                    started_at_ms: start,
+                    ended_at_ms: end,
+                    active_ms: (end - start) as u64,
+                }))?;
             }
             for (sub_index, (id, name)) in message.tools.into_iter().enumerate() {
                 if !seen_tools.insert(id) {

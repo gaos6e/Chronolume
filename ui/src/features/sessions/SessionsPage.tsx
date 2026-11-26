@@ -15,8 +15,8 @@ import type { UsageFilters } from '../../types';
 export function SessionsPage({ filters }: { filters: UsageFilters }) {
   const { t } = useTranslation();
   const tpsDescription = `${t('TPS = 输出 Token（含推理）÷ 活跃秒数；活跃时长包含工具调用等等待。')} ${t('已扣除可识别的用户答复等待。')} ${t('进行中轮次按最新日志估算活跃时长，结束后更新为正式计时。')}`;
-  const latencyDescription = t('平均首字延迟 = 日志原生记录的每轮首次响应延迟总和 ÷ 有效轮次数。缺失计时的轮次不计入。');
-  const latencyTitle = (count: number) => `${latencyDescription} ${t('有效轮次：{{count}}', { count })} ${t('会话显示整个会话的统计。')}`;
+  const latencyDescription = t('平均首字延迟取原生计时样本的算术平均值。Antigravity 按模型生成请求取样。');
+  const latencyTitle = (count: number) => `${latencyDescription} ${t('有效样本：{{count}}', { count })} ${t('会话显示整个会话的统计。')}`;
   const list = useListState(filters, 'recent');
   const [selectedId, setSelectedId] = useState<string>();
   const [eventPage, setEventPage] = useState(0);
