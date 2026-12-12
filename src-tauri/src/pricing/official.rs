@@ -129,6 +129,7 @@ pub(super) fn tier_id(
         .fresh_input
         .saturating_add(tokens.cached_input)
         .saturating_add(tokens.cache_write);
+    // The first match wins. List newer dates and larger input thresholds first.
     model
         .tiers
         .iter()

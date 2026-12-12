@@ -343,14 +343,16 @@ fn antigravity_backfills_native_timing_and_keeps_untimed_output_out_of_tps() {
     let db = Connection::open(&db_path).unwrap();
     // UTC midnight. Planner [0, 2] s and its tool [1, 4] s overlap.
     // Tool 4 runs for 3 s for an untimed planner. It contributes only to activity.
-    // Generation 9 links both steps to a single 125 ms TTFT sample.
+    // Question 5 waits from midnight to +40 s, overlapping the model and tool.
+    // Generation 9 still contributes four seconds to TPS and one 125 ms TTFT sample.
     db.execute_batch("PRAGMA journal_mode=WAL;
         CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB);
         CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB);
         INSERT INTO steps VALUES (1,X'0a06088081c8ac06820206088281c8ac063a06088281c8ac064206088281c8ac06'),
                                  (2,X'2200820206088181c8ac064206088481c8ac06'),
-                                 (4,X'220082020608ac83c8ac06420608af83c8ac06');
-        INSERT INTO gen_metadata VALUES (9,X'0a075a0510c0b2cd3b12020102'),(10,X'12020304');").unwrap();
+                                 (4,X'220082020608ac83c8ac06420608af83c8ac06'),
+                                 (5,X'220e120c61736b5f7175657374696f6e820206088081c8ac06420608a881c8ac06');
+        INSERT INTO gen_metadata VALUES (9,X'0a075a0510c0b2cd3b1203010205'),(10,X'12020304');").unwrap();
     let sync = indexer.sync(SyncMode::Incremental).unwrap();
     assert_eq!(
         (sync.files_total, sync.file_errors, sync.parse_failures),
@@ -359,7 +361,7 @@ fn antigravity_backfills_native_timing_and_keeps_untimed_output_out_of_tps() {
     let row = session();
     assert_eq!(
         (row.active_ms, row.output_tokens, row.tokens_per_second),
-        (7000, 100, Some(5.0))
+        (43_000, 100, Some(5.0))
     );
     assert_eq!(
         (
@@ -382,7 +384,7 @@ fn antigravity_backfills_native_timing_and_keeps_untimed_output_out_of_tps() {
     assert_eq!(model.average_first_token_latency_ms, Some(125.0));
 
     // A WAL-only correction, including a genuine zero, replaces the old sample.
-    db.execute_batch("UPDATE gen_metadata SET data=X'0a025a0012020102' WHERE idx=9")
+    db.execute_batch("UPDATE gen_metadata SET data=X'0a025a001203010205' WHERE idx=9")
         .unwrap();
     assert_eq!(indexer.sync(SyncMode::Incremental).unwrap().files_total, 1);
     assert_eq!(session().average_first_token_latency_ms, Some(0.0));

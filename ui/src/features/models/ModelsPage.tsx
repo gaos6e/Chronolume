@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CircleDollarSign, CloudDownload, Pencil, RotateCcw, Save, Trash2 } from 'lucide-react';
+import { CircleDollarSign, CloudDownload, Save } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   applyPriceUpdate,
@@ -20,6 +20,7 @@ import { useListState } from '../../lib/useListState';
 import { invalidateUsageData } from '../../lib/queries';
 import { modelVendorLabel } from '../../lib/modelVendors';
 import { formatCost, formatLatency, formatTokens, formatTps } from '../../lib/format';
+import { groupModelPrices, ModelPriceRow, pricingModelId } from './ModelPriceRow';
 import type { ModelPriceInput, UsageFilters } from '../../types';
 
 const EMPTY_PRICE: ModelPriceInput = {
@@ -42,8 +43,13 @@ export function ModelsPage({ filters }: { filters: UsageFilters }) {
   const models = useQuery({ queryKey: ['models', request], queryFn: () => getModels(request), placeholderData: keepPreviousData });
   const prices = useQuery({ queryKey: ['model-prices'], queryFn: () => listModelPrices(true), enabled: tab === 'prices' });
   const priceProviders = [...new Set(prices.data?.map((price) => price.provider) ?? [])].sort();
-  const visiblePrices = prices.data?.filter((price) => (!priceProvider || price.provider === priceProvider)
-    && `${price.provider} ${price.pricingId} ${price.displayName}`.toLowerCase().includes(priceSearch.trim().toLowerCase()));
+  const priceGroups = groupModelPrices(prices.data ?? []);
+  const needle = priceSearch.trim().toLowerCase();
+  const visibleGroups = priceGroups.map((group) => ({
+    ...group,
+    rates: group.rates.filter((price) => (!priceProvider || price.provider === priceProvider)
+      && `${group.name} ${price.provider} ${price.pricingId} ${price.displayName}`.toLowerCase().includes(needle)),
+  })).filter((group) => group.rates.length > 0);
   const finishMutation = () => {
     setEditing(undefined);
     void queryClient.invalidateQueries({ queryKey: ['model-prices'] });
@@ -84,18 +90,21 @@ export function ModelsPage({ filters }: { filters: UsageFilters }) {
         {models.data && (
         <div className="data-table-wrap" role="region" aria-label={t('模型用量')} tabIndex={0} aria-busy={models.isFetching}><table className="data-table models-usage-table">
           <thead><tr><th>{t('模型')}</th><th>{t('会话')}</th><th>{t('输入')}</th><th>{t('缓存')}</th><th>{t('输出')}</th><th>{t('推理')}</th><th title={tpsDescription}>{t('平均 TPS')}</th><th title={latencyDescription}>{t('平均首字延迟')}</th><th title={t('缓存命中率按 Token 计算：缓存读取总量 ÷ 对应的输入总量（含缓存读取和写入）。')}>{t('命中率')}</th><th>{t('成本')}</th><th>{t('平均每百万 Token 成本')}</th><th>{t('最近使用')}</th></tr></thead>
-          <tbody>{models.data?.items.map((model) => <tr key={model.model}>
-            <td><strong>{model.model}</strong><small>{model.pricingModelId ? `${t('计价')} ${model.pricingModelId}` : t('未匹配价格')}</small></td>
-            <td>{model.sessionCount.toLocaleString()}</td><td>{formatTokens(model.freshInputTokens)}</td>
-            <td>{formatTokens(model.cachedInputTokens)}{(model.cacheWriteTokens ?? 0) > 0 && <small>{t('写入')} {formatTokens(model.cacheWriteTokens ?? 0)}</small>}</td><td>{formatTokens(model.outputTokens)}</td>
-            <td>{formatTokens(model.reasoningTokens)}</td>
-            <td className="tps-value" title={tpsDescription}>{formatTps(model.averageTokensPerSecond)}</td>
-            <td className="tps-value" title={latencyTitle(model.firstTokenLatencySampleCount)}>{formatLatency(model.averageFirstTokenLatencyMs)}</td>
-            <td>{model.cacheHitRate == null ? '—' : `${(model.cacheHitRate * 100).toFixed(1)}%`}</td>
-            <td>{formatCost(model.estimatedCostMicrousd)}{model.unpricedEventCount > 0 && <small className="warning-copy">{t('部分未定价')}</small>}</td>
-            <td>{formatCost(model.averageCostMicrousdPerMillionTokens)}</td>
-            <td>{model.lastUsedAtMs ? new Date(model.lastUsedAtMs).toLocaleString() : '—'}</td>
-          </tr>)}</tbody>
+          <tbody>{models.data.items.map((model) => {
+            const priceModel = model.pricingModelId && pricingModelId(model.pricingModelId);
+            return <tr key={model.model}>
+              <td><strong>{model.model}</strong>{priceModel !== model.model && <small>{priceModel ? `${t('计价')} ${priceModel}` : t('未匹配价格')}</small>}</td>
+              <td>{model.sessionCount.toLocaleString()}</td><td>{formatTokens(model.freshInputTokens)}</td>
+              <td>{formatTokens(model.cachedInputTokens)}{(model.cacheWriteTokens ?? 0) > 0 && <small>{t('写入')} {formatTokens(model.cacheWriteTokens ?? 0)}</small>}</td><td>{formatTokens(model.outputTokens)}</td>
+              <td>{formatTokens(model.reasoningTokens)}</td>
+              <td className="tps-value" title={tpsDescription}>{formatTps(model.averageTokensPerSecond)}</td>
+              <td className="tps-value" title={latencyTitle(model.firstTokenLatencySampleCount)}>{formatLatency(model.averageFirstTokenLatencyMs)}</td>
+              <td>{model.cacheHitRate == null ? '—' : `${(model.cacheHitRate * 100).toFixed(1)}%`}</td>
+              <td>{formatCost(model.estimatedCostMicrousd)}{model.unpricedEventCount > 0 && <small className="warning-copy">{t('部分未定价')}</small>}</td>
+              <td>{formatCost(model.averageCostMicrousdPerMillionTokens)}</td>
+              <td>{model.lastUsedAtMs ? new Date(model.lastUsedAtMs).toLocaleString() : '—'}</td>
+            </tr>;
+          })}</tbody>
         </table>{!models.isLoading && models.data?.items.length === 0 && <div className="table-empty">{t('没有匹配的模型。')}</div>}</div>
         )}
       </> : <>
@@ -112,27 +121,15 @@ export function ModelsPage({ filters }: { filters: UsageFilters }) {
         {prices.data && <div className="price-catalog-filters">
           <label><span>{t('价格来源')}</span><select value={priceProvider} onChange={(event) => setPriceProvider(event.target.value)}><option value="">{t('全部供应商')}</option>{priceProviders.map((provider) => <option key={provider} value={provider}>{modelVendorLabel(provider)}</option>)}</select></label>
           <label><span>{t('查找模型')}</span><input type="search" value={priceSearch} onChange={(event) => setPriceSearch(event.target.value)} placeholder={t('搜索名称或计价 ID')} /></label>
-          <small>{visiblePrices?.length ?? 0} / {prices.data.length}</small>
+          <small>{visibleGroups.length} / {priceGroups.length}</small>
         </div>}
         {prices.data && (
         <div className="data-table-wrap" role="region" aria-label={t('价格表')} tabIndex={0}><table className="data-table">
-          <thead><tr><th>{t('计价 ID')}</th><th>{t('输入')}</th><th>{t('缓存读')}</th><th>{t('缓存写')}</th><th>{t('输出')}</th><th>{t('来源')}</th><th><span className="sr-only">{t('操作')}</span></th></tr></thead>
-          <tbody>{visiblePrices?.map((price) => <tr key={`${price.provider}-${price.pricingId}`} className={price.isDeleted ? 'deleted-row' : ''}>
-            <td><strong>{price.displayName}</strong><small>{price.provider} / {price.pricingId}</small></td>
-            <td>${price.inputPerMillionUsd}</td><td>{price.cacheReadPerMillionUsd == null ? '—' : `$${price.cacheReadPerMillionUsd}`}</td>
-            <td>{price.cacheWritePerMillionUsd ? `$${price.cacheWritePerMillionUsd}` : 'N/A'}</td><td>${price.outputPerMillionUsd}</td>
-            <td className="price-provenance">{price.sourceUrl && price.isBuiltin ? <a href={price.sourceUrl} target="_blank" rel="noreferrer">{t('官网价格')}</a> : price.isBuiltin ? t('内置官方快照') : t('用户价格')}{price.sourceUpdatedAtMs && <small>{new Date(price.sourceUpdatedAtMs).toLocaleDateString(undefined, { timeZone: 'UTC' })}</small>}{price.pricingNote && !price.isOverridden && <small>{t(price.pricingNote)}</small>}{price.isDeleted && <small className="warning-copy">{t('已删除')}</small>}{price.isOverridden && <small>{t('已覆盖')}</small>}{price.pricingId === 'gpt-5.5' && <small>{t('标准价适用于不超过 272K 输入')}</small>}</td>
-            <td><div className="row-actions">
-              {!price.isDeleted && <button type="button" className="icon-button" disabled={busy} aria-label={t('编辑价格')} onClick={() => openEditor({
-                provider: price.provider, pricingId: price.pricingId, displayName: price.displayName,
-                inputPerMillionUsd: price.inputPerMillionUsd, outputPerMillionUsd: price.outputPerMillionUsd,
-                cacheReadPerMillionUsd: price.cacheReadPerMillionUsd ?? '', cacheWritePerMillionUsd: price.cacheWritePerMillionUsd,
-              })}><Pencil /></button>}
-              {!price.isDeleted && <button type="button" className="icon-button danger" disabled={busy} aria-label={t('删除价格')} onClick={() => { resetFeedback(); remove.mutate(price); }}><Trash2 /></button>}
-              {price.isBuiltin && (price.isDeleted || price.isOverridden) && <button type="button" className="icon-button" disabled={busy} aria-label={t('恢复内置价格')} onClick={() => { resetFeedback(); restore.mutate(price); }}><RotateCcw /></button>}
-            </div></td>
-          </tr>)}</tbody>
-        </table>{!prices.isLoading && visiblePrices?.length === 0 && <div className="table-empty">{t('没有匹配的价格。')}</div>}</div>
+          <thead><tr><th>{t('模型')}</th><th>{t('输入')}</th><th>{t('缓存读')}</th><th>{t('缓存写')}</th><th>{t('输出')}</th><th>{t('来源')}</th><th><span className="sr-only">{t('操作')}</span></th></tr></thead>
+          <tbody>{visibleGroups.map((group) => <ModelPriceRow key={group.modelId} {...group} busy={busy} onEdit={openEditor}
+            onDelete={(price) => { resetFeedback(); remove.mutate(price); }}
+            onRestore={(price) => { resetFeedback(); restore.mutate(price); }} />)}</tbody>
+        </table>{!prices.isLoading && visibleGroups.length === 0 && <div className="table-empty">{t('没有匹配的价格。')}</div>}</div>
         )}
       </>}
       </div>

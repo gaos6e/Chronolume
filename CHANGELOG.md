@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.4.1 — 2026-12-12
+
+- 新增 40 个模型和 54 条价格记录，包含 GPT-6.3 Astra、GLM-5.4、MiniMax M4、Qwen4-35B-A3B 和 Step 5。新增 Meta、Amazon、Mistral AI、阶跃星辰和 TypeSafe 的厂商筛选与参考价。
+- 补齐 GPT-6 Cyber 长上下文缓存写入价和部分 Qwen 缓存读取价。按请求时间切换混元 Hy4 优惠价和 Gemini 4 缓存写入价。详见[官方参考价格](docs/pricing.md)。
+- Schema 16 合并跨平台模型别名，保留用户价格与原生计时。升级后自动重算本地成本。
+- 价格表按模型合并显示，可在同一行切换计价档位。模型统计合并同一型号的不同档位。
+- 修复桌面应用启动恢复问题。Antigravity 使用原生计时计算生成速度和首字延迟，计算生成速度时扣除单独等待用户回答问题的时间。
+
 ## 2.4.0 — 2026-11-21
 
 - 新增 Z Code 和 Google Antigravity 本地用量统计。Antigravity 支持桌面版、CLI 和 IDE 的独立目录配置。

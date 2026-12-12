@@ -76,6 +76,7 @@ impl Message {
 #[derive(Default)]
 pub(super) struct MessageTiming {
     pub intervals: Vec<(i64, i64)>,
+    pub user_waits: Vec<super::user_wait::TimeInterval>,
     pub timed_output_tokens: Option<u64>,
 }
 
@@ -197,10 +198,18 @@ impl Snapshot {
                     interval_end = end;
                 }
             }
-            for (start, end) in timing.intervals {
+            let work = timing
+                .intervals
+                .into_iter()
+                .map(|(start, end)| (start, end, timing.timed_output_tokens.is_none()));
+            let waits = timing
+                .user_waits
+                .into_iter()
+                .map(|span| (span.start, span.end, true));
+            for (start, end, exclude_from_tps) in work.chain(waits) {
                 extra_ordinal += 1;
                 emit(ParsedRecord::Activity(ActivitySegment {
-                    exclude_from_tps: timing.timed_output_tokens.is_none(),
+                    exclude_from_tps,
                     byte_offset: ordinal,
                     event_ordinal: extra_ordinal,
                     started_at_ms: start,

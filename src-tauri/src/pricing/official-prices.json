@@ -1,6 +1,782 @@
 [
   {
     "provider": "openai",
+    "id": "gpt-6.3-astra",
+    "rates": {
+      "input": "8",
+      "output": "40",
+      "read": "0.40",
+      "write": "10"
+    },
+    "sourceUrl": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+    "note": "标准 API 文本价，缓存写入按 30 分钟估算。输入超过 272,000 Token 时整次请求采用长上下文价。",
+    "aliases": [],
+    "tiers": [
+      {
+        "suffix": "long",
+        "label": "输入超过 272,000 Token",
+        "rates": {
+          "input": "16",
+          "output": "60",
+          "read": "0.80",
+          "write": "20"
+        },
+        "minInputTokens": 272001
+      }
+    ],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "openai",
+    "id": "gpt-6.3-astra-healthcare",
+    "rates": {
+      "input": "8",
+      "output": "40",
+      "read": "0.40",
+      "write": "10"
+    },
+    "sourceUrl": "https://developers.openai.com/api/docs/pricing",
+    "note": "限获准账户的标准 API 参考价。官网优惠价至少维持至 2026-12-31，缓存写入按 30 分钟估算。",
+    "aliases": [],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "openai",
+    "id": "gpt-6.2-astra-healthcare",
+    "rates": {
+      "input": "8",
+      "output": "40",
+      "read": "0.40",
+      "write": "10"
+    },
+    "sourceUrl": "https://developers.openai.com/api/docs/pricing",
+    "note": "限获准账户的标准 API 参考价。官网优惠价至少维持至 2026-12-31，缓存写入按 30 分钟估算。",
+    "aliases": [],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "openai",
+    "id": "gpt-6-luna-decision",
+    "rates": {
+      "input": "0.10",
+      "output": "0",
+      "read": "0.01",
+      "write": "0.125"
+    },
+    "sourceUrl": "https://developers.openai.com/api/docs/guides/decisions",
+    "note": "Decisions API 按输入计费，输出免费。缓存写入按 30 分钟估算。",
+    "aliases": [],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "openai",
+    "id": "chat-latest",
+    "rates": {
+      "input": "5",
+      "output": "30",
+      "read": "0.50",
+      "write": null
+    },
+    "sourceUrl": "https://developers.openai.com/api/docs/pricing",
+    "note": "标准 API 文本价。",
+    "aliases": [],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "openai",
+    "id": "gpt-5.5-pro",
+    "rates": {
+      "input": "30",
+      "output": "180",
+      "read": "30",
+      "write": null
+    },
+    "sourceUrl": "https://developers.openai.com/api/docs/models/gpt-5.5-pro",
+    "note": "标准 API 文本价，缓存读取与普通输入同价。",
+    "aliases": [],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "openai",
+    "id": "gpt-5.4-pro",
+    "rates": {
+      "input": "30",
+      "output": "180",
+      "read": null,
+      "write": null
+    },
+    "sourceUrl": "https://developers.openai.com/api/docs/models/gpt-5.4-pro",
+    "note": "标准 API 文本价。输入超过 272,000 Token 时整次请求采用长上下文价。",
+    "aliases": [],
+    "tiers": [
+      {
+        "suffix": "long",
+        "label": "输入超过 272,000 Token",
+        "rates": {
+          "input": "60",
+          "output": "270",
+          "read": null,
+          "write": null
+        },
+        "minInputTokens": 272001
+      }
+    ],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "openai",
+    "id": "gpt-5.2-pro",
+    "rates": {
+      "input": "21",
+      "output": "168",
+      "read": null,
+      "write": null
+    },
+    "sourceUrl": "https://developers.openai.com/api/docs/models/gpt-5.2-pro",
+    "note": "标准 API 文本价。",
+    "aliases": [],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "openai",
+    "id": "gpt-5-pro",
+    "rates": {
+      "input": "15",
+      "output": "120",
+      "read": null,
+      "write": null
+    },
+    "sourceUrl": "https://developers.openai.com/api/docs/models/gpt-5-pro",
+    "note": "标准 API 文本价。",
+    "aliases": [],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "openai",
+    "id": "gpt-5.1-codex",
+    "rates": {
+      "input": "1.25",
+      "output": "10",
+      "read": "0.125",
+      "write": null
+    },
+    "sourceUrl": "https://developers.openai.com/api/docs/models/gpt-5.1-codex",
+    "note": "标准 API 文本价。",
+    "aliases": [],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "openai",
+    "id": "gpt-5.1-codex-max",
+    "rates": {
+      "input": "1.25",
+      "output": "10",
+      "read": "0.125",
+      "write": null
+    },
+    "sourceUrl": "https://developers.openai.com/api/docs/models/gpt-5.1-codex-max",
+    "note": "标准 API 文本价。",
+    "aliases": [],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "openai",
+    "id": "gpt-5.1-codex-mini",
+    "rates": {
+      "input": "0.25",
+      "output": "2",
+      "read": "0.025",
+      "write": null
+    },
+    "sourceUrl": "https://developers.openai.com/api/docs/models/gpt-5.1-codex-mini",
+    "note": "标准 API 文本价。",
+    "aliases": [],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "openai",
+    "id": "gpt-5-codex",
+    "rates": {
+      "input": "1.25",
+      "output": "10",
+      "read": "0.125",
+      "write": null
+    },
+    "sourceUrl": "https://developers.openai.com/api/docs/models/gpt-5-codex",
+    "note": "标准 API 文本价。",
+    "aliases": [],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "google",
+    "id": "gemini-3.5-flash",
+    "rates": {
+      "input": "1.5",
+      "output": "9",
+      "read": "0.15",
+      "write": null
+    },
+    "sourceUrl": "https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing",
+    "note": "Google Cloud 全球标准文本价。",
+    "aliases": [],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "zai",
+    "id": "glm-5.4",
+    "rates": {
+      "input": "1.4",
+      "output": "4.4",
+      "read": "0.26",
+      "write": null
+    },
+    "sourceUrl": "https://docs.z.ai/guides/overview/pricing",
+    "note": "官方美元 Token 价；不含工具与缓存存储费用。",
+    "aliases": [
+      "glm5.4"
+    ],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "minimax",
+    "id": "minimax-m4",
+    "rates": {
+      "input": "0.8",
+      "output": "3.1",
+      "read": "0.05",
+      "write": null
+    },
+    "sourceUrl": "https://platform.minimax.io/docs/pricing/overview",
+    "note": "标准价；不含 Priority 附加费用。",
+    "aliases": [
+      "minimaxm4",
+      "minimax m4"
+    ],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "alibaba",
+    "id": "qwen4-35b-a3b",
+    "rates": {
+      "input": "0.06",
+      "output": "0.36",
+      "read": "0.003",
+      "write": "0.075"
+    },
+    "sourceUrl": "https://www.alibabacloud.com/help/en/model-studio/qwen4-35b-a3b",
+    "note": "新加坡国际部署标准价，缓存写入按 5 分钟估算。",
+    "aliases": [],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "alibaba",
+    "id": "qwen3.8-omni-flash",
+    "rates": {
+      "input": "0.15",
+      "output": "0.47",
+      "read": "0.016",
+      "write": null
+    },
+    "sourceUrl": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+    "note": "新加坡 International 标准美元价。",
+    "aliases": [],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "alibaba",
+    "id": "qwen3.7-flash",
+    "rates": {
+      "input": "0.03",
+      "output": "0.13",
+      "read": "0.003",
+      "write": "0.038"
+    },
+    "sourceUrl": "https://www.alibabacloud.com/help/en/model-studio/qwen3-7-flash",
+    "note": "新加坡 International 标准价，缓存读取和写入按显式缓存估算。",
+    "aliases": [],
+    "tiers": [
+      {
+        "suffix": "long",
+        "label": "输入 > 256K",
+        "rates": {
+          "input": "0.2",
+          "output": "0.8",
+          "read": "0.02",
+          "write": "0.25"
+        },
+        "minInputTokens": 256001
+      },
+      {
+        "suffix": "32k-256k",
+        "label": "32K < 输入 ≤ 256K",
+        "rates": {
+          "input": "0.1",
+          "output": "0.4",
+          "read": "0.01",
+          "write": "0.125"
+        },
+        "minInputTokens": 32001
+      }
+    ],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "alibaba",
+    "id": "qwen3.6-flash",
+    "rates": {
+      "input": "0.25",
+      "output": "1.5",
+      "read": "0.025",
+      "write": "0.3125"
+    },
+    "sourceUrl": "https://www.alibabacloud.com/help/en/model-studio/qwen3-6-flash",
+    "note": "新加坡 International 标准价，缓存读取和写入按显式缓存估算。",
+    "aliases": [],
+    "tiers": [
+      {
+        "suffix": "long",
+        "label": "输入 > 256K",
+        "rates": {
+          "input": "1",
+          "output": "4",
+          "read": "0.1",
+          "write": "1.25"
+        },
+        "minInputTokens": 256001
+      }
+    ],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "alibaba",
+    "id": "qwen3.5-flash",
+    "rates": {
+      "input": "0.1",
+      "output": "0.4",
+      "read": "0.01",
+      "write": "0.125"
+    },
+    "sourceUrl": "https://www.alibabacloud.com/help/en/model-studio/qwen3-5-flash",
+    "note": "新加坡 International 标准价，缓存读取和写入按显式缓存估算。",
+    "aliases": [],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "alibaba",
+    "id": "qwen3-coder-flash",
+    "rates": {
+      "input": "0.3",
+      "output": "1.5",
+      "read": "0.03",
+      "write": "0.375"
+    },
+    "sourceUrl": "https://www.alibabacloud.com/help/en/model-studio/qwen3-coder-flash",
+    "note": "新加坡 International 标准价，缓存读取和写入按显式缓存估算。",
+    "aliases": [],
+    "tiers": [
+      {
+        "suffix": "long",
+        "label": "输入 > 256K",
+        "rates": {
+          "input": "1.6",
+          "output": "9.6",
+          "read": "0.16",
+          "write": "2"
+        },
+        "minInputTokens": 256001
+      },
+      {
+        "suffix": "128k-256k",
+        "label": "128K < 输入 ≤ 256K",
+        "rates": {
+          "input": "0.8",
+          "output": "4",
+          "read": "0.08",
+          "write": "1"
+        },
+        "minInputTokens": 128001
+      },
+      {
+        "suffix": "32k-128k",
+        "label": "32K < 输入 ≤ 128K",
+        "rates": {
+          "input": "0.5",
+          "output": "2.5",
+          "read": "0.05",
+          "write": "0.625"
+        },
+        "minInputTokens": 32001
+      }
+    ],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "stepfun",
+    "id": "step-5",
+    "rates": {
+      "input": "1",
+      "output": "2.7",
+      "read": "0.1",
+      "write": "1"
+    },
+    "sourceUrl": "https://platform.stepfun.ai/docs/en/guides/pricing/details",
+    "note": "未命中缓存的输入价已包含写入费用。",
+    "aliases": [
+      "step5",
+      "step 5"
+    ],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "stepfun",
+    "id": "step-5-preview",
+    "rates": {
+      "input": "1",
+      "output": "2.7",
+      "read": "0.1",
+      "write": "1"
+    },
+    "sourceUrl": "https://platform.stepfun.ai/docs/en/guides/pricing/details",
+    "note": "未命中缓存的输入价已包含写入费用。",
+    "aliases": [
+      "step5-preview"
+    ],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "stepfun",
+    "id": "step-3.7-flash",
+    "rates": {
+      "input": "0.2",
+      "output": "1.15",
+      "read": "0.04",
+      "write": null
+    },
+    "sourceUrl": "https://platform.stepfun.ai/docs/en/guides/pricing/details",
+    "note": "官方美元 Token 价；不含订阅与工具费用。",
+    "aliases": [],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "stepfun",
+    "id": "step-3.5-flash",
+    "rates": {
+      "input": "0.1",
+      "output": "0.3",
+      "read": "0.02",
+      "write": null
+    },
+    "sourceUrl": "https://platform.stepfun.ai/docs/en/guides/pricing/details",
+    "note": "官方美元 Token 价；不含订阅与工具费用。",
+    "aliases": [],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "stepfun",
+    "id": "step-3.5-flash-2603",
+    "rates": {
+      "input": "0.1",
+      "output": "0.3",
+      "read": "0.02",
+      "write": null
+    },
+    "sourceUrl": "https://platform.stepfun.ai/docs/en/guides/pricing/details",
+    "note": "官方美元 Token 价；不含订阅与工具费用。",
+    "aliases": [],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "meta",
+    "id": "muse-wonder-1.0",
+    "rates": {
+      "input": "4",
+      "output": "20",
+      "read": "0.20",
+      "write": null
+    },
+    "sourceUrl": "https://dev.meta.ai/docs/pricing-rate-limits",
+    "note": "标准 API 文本价。",
+    "aliases": [],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "meta",
+    "id": "muse-spark-1.3",
+    "rates": {
+      "input": "1.25",
+      "output": "4.25",
+      "read": "0.15",
+      "write": null
+    },
+    "sourceUrl": "https://dev.meta.ai/docs/pricing-rate-limits",
+    "note": "标准 API 文本价。",
+    "aliases": [],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "meta",
+    "id": "muse-spark-1.3-contributor",
+    "rates": {
+      "input": "0.10",
+      "output": "0.20",
+      "read": "0.002",
+      "write": null
+    },
+    "sourceUrl": "https://dev.meta.ai/docs/pricing-rate-limits",
+    "note": "仅适用于 Contributor 模式的专用模型 ID。",
+    "aliases": [],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "meta",
+    "id": "muse-spark-1.2",
+    "rates": {
+      "input": "1.25",
+      "output": "4.25",
+      "read": "0.15",
+      "write": null
+    },
+    "sourceUrl": "https://dev.meta.ai/docs/pricing-rate-limits",
+    "note": "标准 API 文本价。",
+    "aliases": [],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "meta",
+    "id": "muse-spark-1.2-contributor",
+    "rates": {
+      "input": "0.10",
+      "output": "0.20",
+      "read": "0.002",
+      "write": null
+    },
+    "sourceUrl": "https://dev.meta.ai/docs/pricing-rate-limits",
+    "note": "仅适用于 Contributor 模式的专用模型 ID。",
+    "aliases": [],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "meta",
+    "id": "muse-spark-1.1",
+    "rates": {
+      "input": "1.25",
+      "output": "4.25",
+      "read": "0.15",
+      "write": null
+    },
+    "sourceUrl": "https://dev.meta.ai/docs/pricing-rate-limits",
+    "note": "标准 API 文本价。",
+    "aliases": [],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "meta",
+    "id": "muse-ember-1.1",
+    "rates": {
+      "input": "0.07",
+      "output": "0.35",
+      "read": "0.002",
+      "write": null
+    },
+    "sourceUrl": "https://dev.meta.ai/docs/pricing-rate-limits",
+    "note": "标准 API 文本价。",
+    "aliases": [],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "meta",
+    "id": "muse-ember-1.0",
+    "rates": {
+      "input": "0.1",
+      "output": "0.5",
+      "read": "0.004",
+      "write": null
+    },
+    "sourceUrl": "https://dev.meta.ai/docs/pricing-rate-limits",
+    "note": "标准价；单次输入超过 200K 使用长上下文价。",
+    "aliases": [],
+    "tiers": [
+      {
+        "suffix": "long",
+        "label": "输入 > 200K",
+        "rates": {
+          "input": "0.3",
+          "output": "1.5",
+          "read": "0.012",
+          "write": null
+        },
+        "minInputTokens": 200001
+      }
+    ],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "amazon",
+    "id": "amazon-ergo-1.0",
+    "rates": {
+      "input": "1",
+      "output": "3",
+      "read": "0.03",
+      "write": "1.25"
+    },
+    "sourceUrl": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html",
+    "note": "Amazon Bedrock 全球标准价，缓存写入按 30 分钟估算。",
+    "aliases": [
+      "amazon.ergo-1.0",
+      "global.amazon.ergo-1.0",
+      "us.amazon.ergo-1.0"
+    ],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "mistral",
+    "id": "mistral-large-4",
+    "rates": {
+      "input": "0.7",
+      "output": "2.1",
+      "read": "0.07",
+      "write": null
+    },
+    "sourceUrl": "https://docs.mistral.ai/inference/pricing",
+    "note": "标准 API 文本价。",
+    "aliases": [
+      "mistral-large-4-0",
+      "mistral-large"
+    ],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "mistral",
+    "id": "mistral-small-4",
+    "rates": {
+      "input": "0.15",
+      "output": "0.6",
+      "read": null,
+      "write": null
+    },
+    "sourceUrl": "https://docs.mistral.ai/inference/pricing",
+    "note": "标准 API 文本价。",
+    "aliases": [
+      "mistral-small-4-0-26-03",
+      "mistral-small-2603"
+    ],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "typesafe",
+    "id": "jev-1.14",
+    "rates": {
+      "input": "0.042",
+      "output": "0",
+      "read": null,
+      "write": null
+    },
+    "sourceUrl": "https://typesafe.ai/pricing",
+    "note": "按输入计费，输出免费。",
+    "aliases": [
+      "jev-1.14.0"
+    ],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "typesafe",
+    "id": "jev-1.13",
+    "rates": {
+      "input": "0.042",
+      "output": "0",
+      "read": null,
+      "write": null
+    },
+    "sourceUrl": "https://typesafe.ai/pricing",
+    "note": "按输入计费，输出免费。",
+    "aliases": [
+      "jev-1.13.0"
+    ],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "anthropic",
+    "id": "claude-opus-5-5",
+    "rates": {
+      "input": "4",
+      "output": "20",
+      "read": "0.20",
+      "write": "5"
+    },
+    "sourceUrl": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "note": "标准全球 API，缓存写入按 5 分钟和 1 小时档位估算。",
+    "aliases": [
+      "claude-opus-5.5",
+      "anthropic.claude-opus-5-5",
+      "global.anthropic.claude-opus-5-5",
+      "us.anthropic.claude-opus-5-5",
+      "eu.anthropic.claude-opus-5-5",
+      "au.anthropic.claude-opus-5-5",
+      "jp.anthropic.claude-opus-5-5"
+    ],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "anthropic",
+    "id": "claude-sonnet-5-5",
+    "rates": {
+      "input": "2",
+      "output": "10",
+      "read": "0.10",
+      "write": "2.5"
+    },
+    "sourceUrl": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "note": "标准全球 API，缓存写入按 5 分钟和 1 小时档位估算。",
+    "aliases": [
+      "claude-sonnet-5.5",
+      "anthropic.claude-sonnet-5-5",
+      "global.anthropic.claude-sonnet-5-5",
+      "us.anthropic.claude-sonnet-5-5",
+      "eu.anthropic.claude-sonnet-5-5",
+      "au.anthropic.claude-sonnet-5-5",
+      "jp.anthropic.claude-sonnet-5-5",
+      "ca.anthropic.claude-sonnet-5-5"
+    ],
+    "tiers": [],
+    "checkedOn": "2026-12-12"
+  },
+  {
+    "provider": "openai",
     "id": "gpt-6.2-astra",
     "rates": {
       "input": "8",
@@ -63,7 +839,7 @@
       "write": "25"
     },
     "sourceUrl": "https://developers.openai.com/api/docs/models/gpt-6-cyber",
-    "note": "限获准账户的标准 API 参考价。短上下文缓存写入按 30 分钟估算，长上下文缓存写入单价待核验。",
+    "note": "标准 API 文本价，缓存写入按 30 分钟估算。输入超过 272,000 Token 时整次请求采用长上下文价。",
     "aliases": [],
     "tiers": [
       {
@@ -73,12 +849,12 @@
           "input": "40",
           "output": "150",
           "read": "4",
-          "write": null
+          "write": "50"
         },
         "minInputTokens": 272001
       }
     ],
-    "checkedOn": "2026-11-17"
+    "checkedOn": "2026-12-12"
   },
   {
     "provider": "openai",
@@ -156,10 +932,22 @@
       "write": null
     },
     "sourceUrl": "https://aistudio.google.com/docs/pricing#gemini-4-neon",
-    "note": "标准付费文本价，支持隐式缓存。",
+    "note": "标准文本价。2027-01-12 起缓存写入按输入价的 1.25 倍计费。",
     "aliases": [],
-    "tiers": [],
-    "checkedOn": "2026-11-21"
+    "tiers": [
+      {
+        "suffix": "cache-write",
+        "label": "2027-01-12 起",
+        "rates": {
+          "input": "3",
+          "output": "15",
+          "read": "0.15",
+          "write": "3.75"
+        },
+        "startsAtMs": 1799712000000
+      }
+    ],
+    "checkedOn": "2026-12-12"
   },
   {
     "provider": "google",
@@ -171,9 +959,20 @@
       "write": null
     },
     "sourceUrl": "https://aistudio.google.com/docs/pricing#gemini-4-carbon",
-    "note": "标准付费文本价。2026-12-01 起采用已公布的正式价。",
+    "note": "2026-12-01 起采用正式价。2027-01-12 起缓存写入按输入价的 1.25 倍计费。",
     "aliases": [],
     "tiers": [
+      {
+        "suffix": "cache-write",
+        "label": "2027-01-12 起",
+        "rates": {
+          "input": "4",
+          "output": "20",
+          "read": "0.20",
+          "write": "5"
+        },
+        "startsAtMs": 1799712000000
+      },
       {
         "suffix": "regular",
         "label": "2026-12 起",
@@ -186,7 +985,7 @@
         "startsAtMs": 1796083200000
       }
     ],
-    "checkedOn": "2026-11-17"
+    "checkedOn": "2026-12-12"
   },
   {
     "provider": "google",
@@ -198,10 +997,22 @@
       "write": null
     },
     "sourceUrl": "https://aistudio.google.com/docs/pricing#gemini-4-hydrogen",
-    "note": "标准付费文本价，支持隐式缓存。",
+    "note": "标准文本价。2027-01-12 起缓存写入按输入价的 1.25 倍计费。",
     "aliases": [],
-    "tiers": [],
-    "checkedOn": "2026-11-17"
+    "tiers": [
+      {
+        "suffix": "cache-write",
+        "label": "2027-01-12 起",
+        "rates": {
+          "input": "1.50",
+          "output": "7.50",
+          "read": "0.075",
+          "write": "1.875"
+        },
+        "startsAtMs": 1799712000000
+      }
+    ],
+    "checkedOn": "2026-12-12"
   },
   {
     "provider": "google",
@@ -227,11 +1038,11 @@
       "read": "0.071",
       "write": "1.767"
     },
-    "sourceUrl": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
-    "note": "新加坡国际部署标准价，缓存写入按 5 分钟估算。",
+    "sourceUrl": "https://www.alibabacloud.com/help/en/model-studio/qwen4-max",
+    "note": "新加坡 Global 部署标准价，缓存写入按 5 分钟估算。",
     "aliases": [],
     "tiers": [],
-    "checkedOn": "2026-11-17"
+    "checkedOn": "2026-12-12"
   },
   {
     "provider": "tencent",
@@ -286,7 +1097,8 @@
         },
         "offPeak": true
       }
-    ]
+    ],
+    "checkedOn": "2026-12-12"
   },
   {
     "provider": "deepseek",
@@ -303,7 +1115,9 @@
       "deepseek-flash",
       "deepseek-v4.1-flash-1017",
       "deepseek-v4-flash",
-      "deepseek-v4-flash-vision-exp"
+      "deepseek-v4-flash-vision-exp",
+      "deepseek-v4.1-flash-ultra-fast",
+      "deepseek-v4.1-flash-ultra"
     ],
     "tiers": [
       {
@@ -318,7 +1132,7 @@
         "offPeak": true
       }
     ],
-    "checkedOn": "2026-11-07"
+    "checkedOn": "2026-12-12"
   },
   {
     "provider": "google",
@@ -329,10 +1143,21 @@
       "read": "0.1",
       "write": null
     },
-    "sourceUrl": "https://ai.google.dev/gemini-api/docs/pricing",
-    "note": "标准文本价；2026-12-01 起按官网已公布的新价格计费。",
+    "sourceUrl": "https://aistudio.google.com/docs/pricing#gemini-4-argon",
+    "note": "2026-12-01 起采用正式价。2027-01-12 起缓存写入按输入价的 1.25 倍计费。",
     "aliases": [],
     "tiers": [
+      {
+        "suffix": "cache-write",
+        "label": "2027-01-12 起",
+        "rates": {
+          "input": "4",
+          "output": "20",
+          "read": "0.2",
+          "write": "5"
+        },
+        "startsAtMs": 1799712000000
+      },
       {
         "suffix": "regular",
         "label": "2026-12 起",
@@ -344,7 +1169,8 @@
         },
         "startsAtMs": 1796083200000
       }
-    ]
+    ],
+    "checkedOn": "2026-12-12"
   },
   {
     "provider": "google",
@@ -1126,7 +1952,16 @@
     },
     "sourceUrl": "https://platform.claude.com/docs/en/about-claude/pricing",
     "note": "标准价；单次输入超过 100K 使用长上下文价。",
-    "aliases": [],
+    "aliases": [
+      "claude-haiku-5.5",
+      "anthropic.claude-haiku-5-5",
+      "global.anthropic.claude-haiku-5-5",
+      "us.anthropic.claude-haiku-5-5",
+      "eu.anthropic.claude-haiku-5-5",
+      "au.anthropic.claude-haiku-5-5",
+      "jp.anthropic.claude-haiku-5-5",
+      "ca.anthropic.claude-haiku-5-5"
+    ],
     "tiers": [
       {
         "suffix": "long",
@@ -1139,7 +1974,8 @@
         },
         "minInputTokens": 100001
       }
-    ]
+    ],
+    "checkedOn": "2026-12-12"
   },
   {
     "provider": "anthropic",
@@ -1213,19 +2049,31 @@
     "provider": "tencent",
     "id": "hy4",
     "rates": {
-      "input": "0.834",
-      "output": "2.501",
-      "read": "0.042",
+      "input": "0.417",
+      "output": "1.2505",
+      "read": "0.021",
       "write": null
     },
     "sourceUrl": "https://www.tencentcloud.com/document/product/1300/78937",
-    "note": "腾讯云国际站标准美元价，按目录价估算。",
+    "note": "腾讯云国际站五折优惠价。北京时间 2027-01-01 00:00 起恢复目录价。",
     "aliases": [
       "hy4free",
       "hy4fast"
     ],
-    "tiers": [],
-    "checkedOn": "2026-11-07"
+    "tiers": [
+      {
+        "suffix": "regular",
+        "label": "恢复目录价",
+        "rates": {
+          "input": "0.834",
+          "output": "2.501",
+          "read": "0.042",
+          "write": null
+        },
+        "startsAtMs": 1798732800000
+      }
+    ],
+    "checkedOn": "2026-12-12"
   },
   {
     "provider": "tencent",
@@ -1269,11 +2117,11 @@
       "read": "0.0036",
       "write": "0"
     },
-    "sourceUrl": "https://mimo.mi.com/docs/price",
+    "sourceUrl": "https://mimo.mi.com/docs/en-US/price/pay-as-you-go",
     "note": "小米 MiMo 海外实时 API 价，缓存写入按官网公布的免费价。",
     "aliases": [],
     "tiers": [],
-    "checkedOn": "2026-11-07"
+    "checkedOn": "2026-12-12"
   },
   {
     "provider": "xiaomi",
@@ -1284,11 +2132,11 @@
       "read": "0.0028",
       "write": "0"
     },
-    "sourceUrl": "https://mimo.mi.com/docs/price",
+    "sourceUrl": "https://mimo.mi.com/docs/en-US/price/pay-as-you-go",
     "note": "小米 MiMo 海外实时 API 价，缓存写入按官网公布的免费价。",
     "aliases": [],
     "tiers": [],
-    "checkedOn": "2026-11-07"
+    "checkedOn": "2026-12-12"
   },
   {
     "provider": "xiaomi",
@@ -1299,11 +2147,11 @@
       "read": "0.036",
       "write": "0"
     },
-    "sourceUrl": "https://mimo.mi.com/docs/price",
+    "sourceUrl": "https://mimo.mi.com/docs/en-US/price/pay-as-you-go",
     "note": "小米 MiMo 海外实时 API 价，缓存写入按官网公布的免费价。",
     "aliases": [],
     "tiers": [],
-    "checkedOn": "2026-11-07"
+    "checkedOn": "2026-12-12"
   },
   {
     "provider": "xiaomi",
@@ -1386,16 +2234,16 @@
     "rates": {
       "input": "2",
       "output": "6",
-      "read": null,
+      "read": "0.17",
       "write": "2.5"
     },
-    "sourceUrl": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
-    "note": "新加坡 International 标准美元价；缓存命中价待核验。",
+    "sourceUrl": "https://www.alibabacloud.com/help/en/model-studio/qwen3-8-max",
+    "note": "新加坡 International 标准价，缓存读取和写入按显式缓存估算。",
     "aliases": [
       "qwen3.8-max-0902"
     ],
     "tiers": [],
-    "checkedOn": "2026-11-07"
+    "checkedOn": "2026-12-12"
   },
   {
     "provider": "alibaba",
@@ -1403,17 +2251,17 @@
     "rates": {
       "input": "2.5",
       "output": "7.5",
-      "read": null,
+      "read": "0.25",
       "write": "3.125"
     },
-    "sourceUrl": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
-    "note": "新加坡 International 标准美元价；缓存命中价待核验。",
+    "sourceUrl": "https://www.alibabacloud.com/help/en/model-studio/qwen3-7-max",
+    "note": "新加坡 International 标准价，缓存读取和写入按显式缓存估算。",
     "aliases": [
       "qwen3.7-max-2026-05-20",
       "qwen3.7-max-2026-06-08"
     ],
     "tiers": [],
-    "checkedOn": "2026-11-07"
+    "checkedOn": "2026-12-12"
   },
   {
     "provider": "alibaba",
@@ -1421,14 +2269,14 @@
     "rates": {
       "input": "2",
       "output": "6",
-      "read": null,
+      "read": "0.17",
       "write": "2.5"
     },
-    "sourceUrl": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
-    "note": "新加坡 International 标准美元价；缓存命中价待核验。",
+    "sourceUrl": "https://www.alibabacloud.com/help/en/model-studio/qwen3-8-2-4t-a95b",
+    "note": "新加坡 International 标准价，缓存读取和写入按显式缓存估算。",
     "aliases": [],
     "tiers": [],
-    "checkedOn": "2026-11-07"
+    "checkedOn": "2026-12-12"
   },
   {
     "provider": "alibaba",
@@ -1436,14 +2284,14 @@
     "rates": {
       "input": "0.5",
       "output": "3",
-      "read": null,
+      "read": "0.05",
       "write": "0.625"
     },
-    "sourceUrl": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
-    "note": "新加坡 International 标准美元价；缓存命中价待核验。",
+    "sourceUrl": "https://www.alibabacloud.com/help/en/model-studio/qwen3-8-27b",
+    "note": "新加坡 International 标准价，缓存读取和写入按显式缓存估算。",
     "aliases": [],
     "tiers": [],
-    "checkedOn": "2026-11-07"
+    "checkedOn": "2026-12-12"
   },
   {
     "provider": "zai",

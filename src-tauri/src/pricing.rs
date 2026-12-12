@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 pub mod official;
 
 pub const OFFICIAL_PRICING_SOURCE: &str = "https://developers.openai.com/api/docs/pricing";
-pub const BUILTIN_PRICING_REVISION: i64 = 2_026_112_101;
+pub const BUILTIN_PRICING_REVISION: i64 = 2_026_121_201;
 pub const ANTHROPIC_PRICING_SOURCE: &str =
     "https://platform.claude.com/docs/en/about-claude/pricing";
 
@@ -108,8 +108,6 @@ pub fn builtin_model_prices() -> Vec<ModelPrice> {
         [
             ("claude-fable-5-1", "10", "50", "0.25"),
             ("claude-mythos-5-1", "10", "50", "0.25"),
-            ("claude-opus-5-5", "4", "20", "0.20"),
-            ("claude-sonnet-5-5", "2", "10", "0.10"),
             ("claude-haiku-5-5", "0.1", "0.5", "0.01"),
             ("claude-fable-5", "10", "50", "1"),
             ("claude-mythos-5", "10", "50", "1"),
@@ -245,7 +243,8 @@ impl PricingCatalog {
                 && !self.overrides.contains(&price.pricing_id)
                 && !official::cache_read_known(&price.provider, &price.pricing_id))
             || (tokens.cache_write_1h > 0
-                && !matches!(price.provider.as_str(), "anthropic" | "moonshotai"))
+                && !matches!(price.provider.as_str(), "anthropic" | "moonshotai")
+                && price.pricing_id != "qwen4-35b-a3b")
             || (tokens.cache_write > 0 && price.cache_write_per_million_usd.is_none())
         {
             return PriceQuote::Unpriced;
@@ -417,10 +416,14 @@ pub(crate) fn model_vendor(model: &str) -> &'static str {
             // Identity is known even when the vendor has no standard hosted rate.
             .chain([
                 ("gpt-reserve".into(), "openai".into()),
+                ("gpt-5.3-codex-spark".into(), "openai".into()),
                 ("gpt-oss-120b".into(), "openai".into()),
                 ("gpt-oss-20b".into(), "openai".into()),
                 ("nemotron-3.5-super-vl-120b-a12b".into(), "nvidia".into()),
                 ("nemotron-3-ultra-550b-a55b".into(), "nvidia".into()),
+                ("nemotron-3.5-lightning".into(), "nvidia".into()),
+                ("kimi-k2.5".into(), "moonshotai".into()),
+                ("minimax-m2.5".into(), "minimax".into()),
             ])
             .collect()
     });
@@ -443,8 +446,7 @@ fn historical_tier_alias(value: &str) -> Option<String> {
 }
 
 /// 生成用于数据库名称排序的模型强度键。版本优先于同版本的强度层级，
-/// 因此降序稳定得到 6.1 Sol、6.1 Terra、6 Astra、6 Sol、6 Luna、5.6 Sol、5.6 Terra、
-/// 5.6 Luna、5.5…。
+/// 例如降序得到 6.3 Astra、6.2 Astra、6.2 Sol、6.1 Terra。
 pub fn model_strength_sort_key(raw: &str) -> i64 {
     let normalized = normalize_model_id(raw).exact;
     let (family, rest) = if let Some(rest) = normalized.strip_prefix("gpt-") {
@@ -603,6 +605,9 @@ mod tests {
     #[test]
     fn sorts_models_by_version_then_strength_tier() {
         let ordered = [
+            "gpt-6.3-astra",
+            "gpt-6.2-astra",
+            "gpt-6.2-sol",
             "gpt-6.1-sol",
             "gpt-6.1-terra",
             "gpt-6-astra",
@@ -886,10 +891,29 @@ mod tests {
             ("claude-opus-5-5-high", "claude-opus-5-5", 4_000_000),
             ("OpenAI/GPT-6.1-Sol-Fast-high", "gpt-6.1-sol", 2_000_000),
             ("gpt-6-astra-fast", "gpt-6-astra", 10_000_000),
-            ("hy4free", "hy4", 834_000),
+            ("hy4free", "hy4", 417_000),
             ("hy4-preview-f", "hy4-preview", 834_000),
             ("kimi-k3-1", "kimi-k3.1-pro", 2_000_000),
             ("glm5.3", "glm-5.3", 1_400_000),
+            ("zai/GLM5.4Free", "glm-5.4", 1_400_000),
+            ("MiniMax-M4-fast", "minimax-m4", 800_000),
+            ("Step 5", "step-5", 1_000_000),
+            ("step-5-preview", "step-5-preview", 1_000_000),
+            (
+                "global.anthropic.claude-opus-5-5",
+                "claude-opus-5-5",
+                4_000_000,
+            ),
+            ("claude-sonnet-5.5-high", "claude-sonnet-5-5", 2_000_000),
+            ("opencode/muse-ember-1.1-free", "muse-ember-1.1", 70_000),
+            (
+                "muse-spark-1.3-contributor",
+                "muse-spark-1.3-contributor",
+                100_000,
+            ),
+            ("global.amazon.ergo-1.0", "amazon-ergo-1.0", 1_000_000),
+            ("mistral-large-4-0", "mistral-large-4", 700_000),
+            ("typesafe/jev-1.14.0", "jev-1.14", 42_000),
             ("glm5.3flashfree", "glm-5.3-flash", 150_000),
             ("glm-5.3-flash-free", "glm-5.3-flash", 150_000),
             ("mimo-v2.6-flash-free", "mimo-v2.6-flash", 140_000),
@@ -910,6 +934,12 @@ mod tests {
             assert_eq!(canonical_model_name(model), model);
         }
         assert_eq!(model_vendor("gpt-reserve"), "openai");
+        assert_eq!(
+            model_vendor("opencode/nemotron-3.5-lightning-free"),
+            "nvidia"
+        );
+        assert_eq!(model_vendor("global.amazon.ergo-1.0"), "amazon");
+        assert_eq!(model_vendor("zai/glm5.4"), "zai");
         assert_eq!(model_vendor("gemini-4-neon-medium"), "google");
         for provider in ["opencode", "deepseek-official", "workbuddy"] {
             for (time, expected) in [
@@ -937,17 +967,20 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(
+        assert!(matches!(
             catalog.quote(
                 "opencode",
                 "qwen3.8-max",
                 PriceableTokens {
-                    cached_input: 1,
-                    ..usage(1_000_000)
+                    cached_input: 1_000_000,
+                    ..usage(0)
                 },
             ),
-            PriceQuote::Unpriced
-        );
+            PriceQuote::Priced {
+                total_microusd: 170_000,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -987,6 +1020,9 @@ mod tests {
     fn context_brackets_and_announced_price_changes_are_preserved_in_summaries() {
         let catalog = PricingCatalog::new(builtin_model_prices());
         for (provider, id, threshold, lower, upper) in [
+            ("openai", "gpt-6.3-astra", 272001, 8.0, 16.0),
+            ("openai", "gpt-5.4-pro", 272001, 30.0, 60.0),
+            ("meta", "muse-ember-1.0", 200001, 0.1, 0.3),
             ("openai", "gpt-6.2-astra", 272001, 8.0, 16.0),
             ("openai", "gpt-6.2-sol", 272001, 2.0, 4.0),
             ("google", "gemini-2.5-pro", 200001, 1.25, 2.5),
@@ -1036,6 +1072,34 @@ mod tests {
     }
 
     #[test]
+    fn qwen_flash_brackets_use_total_request_input_including_cached_tokens() {
+        let catalog = PricingCatalog::new(builtin_model_prices());
+        for (model, threshold, before, after) in [
+            ("qwen3.7-flash", 32_000, "", "@32k-256k"),
+            ("qwen3.7-flash", 256_000, "@32k-256k", "@long"),
+            ("qwen3.6-flash", 256_000, "", "@long"),
+            ("qwen3-coder-flash", 32_000, "", "@32k-128k"),
+            ("qwen3-coder-flash", 128_000, "@32k-128k", "@128k-256k"),
+            ("qwen3-coder-flash", 256_000, "@128k-256k", "@long"),
+        ] {
+            for (cached_input, suffix) in [(0, before), (1, after)] {
+                let tokens = PriceableTokens {
+                    cached_input,
+                    ..usage(threshold)
+                };
+                assert!(
+                    matches!(
+                        catalog.quote("alibaba", model, tokens),
+                        PriceQuote::Priced { pricing_id, .. } if pricing_id == format!("{model}{suffix}")
+                    ),
+                    "{model} at {}",
+                    threshold + cached_input
+                );
+            }
+        }
+    }
+
+    #[test]
     fn newly_announced_price_cutovers_use_request_time() {
         let catalog = PricingCatalog::new(builtin_model_prices());
         for (provider, model, before, after, initial, regular) in [
@@ -1055,6 +1119,14 @@ mod tests {
                 35_000,
                 70_000,
             ),
+            (
+                "tencent",
+                "hy4",
+                "2026-12-31T15:59:59Z",
+                "2026-12-31T16:00:00Z",
+                417_000,
+                834_000,
+            ),
         ] {
             for (time, id, cost) in [
                 (before, model.to_string(), initial),
@@ -1069,6 +1141,71 @@ mod tests {
                     }
                 );
             }
+        }
+    }
+
+    #[test]
+    fn new_cache_prices_use_request_tiers_and_keep_their_identity() {
+        let catalog = PricingCatalog::new(builtin_model_prices());
+        for (model, cost) in [
+            ("gpt-6.3-astra", 96_800_000),
+            ("gpt-6-cyber", 244_000_000),
+            ("qwen4-35b-a3b", 498_000),
+            ("gpt-6-luna-decision", 235_000),
+            ("amazon-ergo-1.0", 5_280_000),
+        ] {
+            let tokens = PriceableTokens {
+                cached_input: 1_000_000,
+                cache_write: 1_000_000,
+                output: 1_000_000,
+                ..usage(1_000_000)
+            };
+            assert!(
+                matches!(
+                    catalog.quote("opencode", model, tokens),
+                    PriceQuote::Priced { total_microusd, .. } if total_microusd == cost
+                ),
+                "{model}"
+            );
+        }
+        let hour = PriceableTokens {
+            cache_write: 1_000_000,
+            cache_write_1h: 1_000_000,
+            ..usage(0)
+        };
+        assert!(matches!(
+            catalog.quote("alibaba", "qwen4-35b-a3b", hour),
+            PriceQuote::Priced {
+                total_microusd: 120_000,
+                ..
+            }
+        ));
+        for (model, prior, cost) in [
+            ("gemini-4-carbon", "gemini-4-carbon@regular", 5_000_000),
+            ("gemini-4-argon", "gemini-4-argon@regular", 5_000_000),
+            ("gemini-4-neon", "gemini-4-neon", 3_750_000),
+            ("gemini-4-hydrogen", "gemini-4-hydrogen", 1_875_000),
+        ] {
+            let start = at("2027-01-12T00:00:00Z");
+            assert!(matches!(
+                catalog.quote_at("google", model, usage(1), start - 1),
+                PriceQuote::Priced { pricing_id, .. } if pricing_id == prior
+            ));
+            let writes = PriceableTokens {
+                cache_write: 1_000_000,
+                ..usage(0)
+            };
+            let id = format!("{model}@cache-write");
+            let quote = catalog.quote_at("google", model, writes, start);
+            assert_eq!(
+                quote,
+                PriceQuote::Priced {
+                    pricing_id: id.clone(),
+                    revision: BUILTIN_PRICING_REVISION,
+                    total_microusd: cost,
+                }
+            );
+            assert_eq!(catalog.quote_summary("google", model, writes, &id), quote);
         }
     }
 
@@ -1097,6 +1234,13 @@ mod tests {
 
     #[test]
     fn official_catalog_has_unique_keys_and_traceable_sources() {
+        let mut names = HashSet::new();
+        for model in official::models() {
+            for name in std::iter::once(&model.id).chain(&model.aliases) {
+                assert!(names.insert(name), "duplicate model name: {name}");
+                assert_eq!(canonical_model_name(name), model.id, "{name}");
+            }
+        }
         let prices = builtin_model_prices();
         let keys: HashSet<_> = prices.iter().map(|p| &p.pricing_id).collect();
         assert_eq!(keys.len(), prices.len());

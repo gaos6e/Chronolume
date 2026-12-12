@@ -1,7 +1,7 @@
 {
   "name": "chronolume",
   "productName": "Chronolume",
-  "version": "2.4.0",
+  "version": "2.4.1",
   "description": "Private, offline-first insights into Codex, Claude Code, OpenCode, DeepSeek Harness, WorkBuddy, Z Code, and Google Antigravity activity, usage, and cost.",
   "private": true,
   "scripts": {

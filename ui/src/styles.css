@@ -68,6 +68,7 @@
 .price-catalog-filters label:nth-child(2) { flex: 1; }
 .price-catalog-filters select, .price-catalog-filters input { width: 100%; min-height: 38px; padding: 8px 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-solid); color: var(--text-primary); font: inherit; }
 .price-catalog-filters > small { align-self: center; color: var(--text-faint); font-size: .75rem; font-variant-numeric: tabular-nums; }
+.price-tier { margin-top: 6px; padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-solid); color: var(--text-secondary); font: inherit; font-size: .75rem; }
 .price-provenance { min-width: 200px; max-width: 330px; white-space: normal !important; }
 .price-provenance a { color: var(--focus-color); text-underline-offset: 3px; }
 .price-provenance small { max-width: 36ch; line-height: 1.6; white-space: normal; }

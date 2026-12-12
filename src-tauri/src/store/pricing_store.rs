@@ -691,6 +691,7 @@ mod tests {
         store.seed_builtin_prices().unwrap();
         let prices = store.model_prices(false).unwrap();
         for (id, name, input, output) in [
+            ("gpt-6.3-astra", "GPT-6.3 Astra", "8", "40"),
             ("gpt-6.2-astra", "GPT-6.2 Astra", "8", "40"),
             ("gpt-6.2-sol", "GPT-6.2 Sol", "2", "10"),
         ] {
@@ -850,7 +851,11 @@ mod tests {
 
     #[test]
     fn new_builtin_reprices_previously_unpriced_model_history() {
-        for (model, expected_cost) in [("gpt-6.1-sol", 2240), ("gpt-6.1-terra", 1120)] {
+        for (model, expected_cost) in [
+            ("gpt-6.3-astra", 8960),
+            ("gpt-6.1-sol", 2240),
+            ("gpt-6.1-terra", 1120),
+        ] {
             let codex = tempfile::tempdir().unwrap();
             let sessions = codex.path().join("sessions/2026/10/26");
             std::fs::create_dir_all(&sessions).unwrap();

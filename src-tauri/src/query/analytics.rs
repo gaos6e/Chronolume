@@ -1970,17 +1970,24 @@ mod tests {
     }
 
     #[test]
-    fn model_name_sort_merges_providers_and_hides_internal_or_unknown_rows() {
+    fn model_list_merges_providers_and_price_tiers_and_hides_internal_or_unknown_rows() {
         let query = crate::query::tests::seeded_query();
         query
             .store
             .with_writer(|transaction| {
-                for (provider, model, pricing_id) in [
-                    ("unknown", "gpt-5.6-terra", "gpt-5.6-terra"),
-                    ("custom", "gpt-5.6-sol", "gpt-5.6-sol"),
-                    ("openai", "gpt-5.5", "gpt-5.5"),
-                    ("openai", "codex-auto-review", ""),
-                    ("openai", "unknown", ""),
+                for (provider, model, pricing_id, cost) in [
+                    ("unknown", "gpt-5.6-terra", "gpt-5.6-terra", None),
+                    ("custom", "gpt-5.6-sol", "gpt-5.6-sol", None),
+                    ("openai", "gpt-5.5", "gpt-5.5", None),
+                    ("openai", "codex-auto-review", "", None),
+                    ("openai", "unknown", "", None),
+                    ("deepseek", "deepseek-v4-pro", "deepseek-v4-pro", Some(13)),
+                    (
+                        "deepseek",
+                        "deepseek-v4-pro",
+                        "deepseek-v4-pro@offpeak",
+                        Some(7),
+                    ),
                 ] {
                     transaction.execute(
                         "INSERT INTO session_daily_usage (
@@ -1991,8 +1998,8 @@ mod tests {
                             priced_event_count, unpriced_event_count, last_activity_at_ms
                          ) VALUES ('s1', '2026-07-10', 'UTC', 1783641600000, 1783728000000,
                                    'w1', ?1, ?2, ?3, 0, 0, 10, 10, 0, 0, 0, 10,
-                                   0, 0, 1, 1783641601000)",
-                        (provider, model, pricing_id),
+                                   COALESCE(?4, 0), ?4 IS NOT NULL, ?4 IS NULL, 1783641601000)",
+                        (provider, model, pricing_id, cost),
                     )?;
                 }
                 Ok(())
@@ -2008,9 +2015,13 @@ mod tests {
                 .iter()
                 .map(|row| row.model.as_str())
                 .collect::<Vec<_>>(),
-            vec!["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.5"]
+            vec!["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.5", "deepseek-v4-pro"]
         );
         assert_eq!(models.items[0].total_tokens, 130);
+        let deepseek = &models.items[3];
+        assert_eq!(deepseek.session_count, 1);
+        assert_eq!(deepseek.total_tokens, 20);
+        assert_eq!(deepseek.estimated_cost_microusd, Some(20));
     }
 
     #[test]

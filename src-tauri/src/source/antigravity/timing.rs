@@ -12,10 +12,13 @@ use rusqlite::{Connection, types::ValueRef};
 use super::{Snapshot, check_cancel, modified_ns, open_readonly};
 use crate::error::AppResult;
 use crate::source::FirstTokenLatency;
+use crate::source::user_wait::{TimeInterval, merge_intervals, subtract_intervals};
 
 // SQLite may recycle a live WAL without changing its size. The first 48 bytes
 // of its shared-memory index identify the committed frames (excluding reader marks).
 pub(super) fn fingerprint(path: &Path, hash: &mut blake3::Hasher) -> AppResult<()> {
+    // Replay existing native timing once when the accounting for user waits changes.
+    hash.update(b"antigravity-timing-v2");
     for file in [path.to_owned(), path.with_extension("db-wal")] {
         match fs::metadata(&file) {
             Ok(meta) => {
@@ -55,7 +58,10 @@ impl Time {
 }
 
 #[derive(Clone, Message)]
-struct ToolCall {}
+struct ToolCall {
+    #[prost(string, tag = "2")]
+    name: String,
+}
 #[derive(Clone, Message)]
 struct StepTiming {
     #[prost(message, optional, tag = "1")]
@@ -159,6 +165,7 @@ impl Ledger {
         snapshot: &mut Snapshot,
     ) -> Vec<FirstTokenLatency> {
         let mut intervals = Vec::new();
+        let mut question_waits = Vec::new();
         let mut mismatched = BTreeSet::new();
         for (&index, &output) in planners {
             let Some(step) = self.steps.get(&index) else {
@@ -195,19 +202,23 @@ impl Ledger {
             }
             let key = format!("{id}:{owner}");
             for index in generation.step_indices {
-                let Some(tool) = self
-                    .steps
-                    .get(&u64::from(index))
-                    .filter(|s| s.tool_call.is_some())
-                else {
+                let Some(tool) = self.steps.get(&u64::from(index)) else {
                     continue;
                 };
-                if let (Some(start), Some(end)) =
-                    (timestamp(&tool.started), timestamp(&tool.completed))
-                {
-                    if end > start {
-                        intervals.push((start, end, owner));
-                    }
+                let (Some(call), Some(start), Some(end)) = (
+                    &tool.tool_call,
+                    timestamp(&tool.started),
+                    timestamp(&tool.completed),
+                ) else {
+                    continue;
+                };
+                if end <= start {
+                    continue;
+                }
+                if call.name == "ask_question" {
+                    question_waits.push((start, end, owner));
+                } else {
+                    intervals.push((start, end, owner));
                 }
             }
             if let Some(latency_ms) = generation
@@ -229,6 +240,18 @@ impl Ledger {
         // Attribute simultaneous work once across the whole session. Emit each
         // resulting interval alongside its planner to preserve model attribution.
         intervals.sort_unstable();
+        // Give concurrent work precedence over a blocking question, even if the
+        // question started first or belongs to a different model.
+        let work = if question_waits.is_empty() {
+            Vec::new()
+        } else {
+            merge_intervals(
+                intervals
+                    .iter()
+                    .map(|&(start, end, _)| TimeInterval { start, end })
+                    .collect(),
+            )
+        };
         let mut covered_until = i64::MIN;
         for (start, end, owner) in intervals {
             let start = start.max(covered_until);
@@ -241,6 +264,23 @@ impl Ledger {
                     .push((start, end));
                 covered_until = end;
             }
+        }
+        question_waits.sort_unstable();
+        let mut wait_end = i64::MIN;
+        for (start, end, owner) in question_waits {
+            let start = start.max(wait_end);
+            if start >= end {
+                continue;
+            }
+            wait_end = end;
+            let first = work.partition_point(|span| span.end <= start);
+            let waits = subtract_intervals(&[TimeInterval { start, end }], &work[first..]);
+            snapshot
+                .timing
+                .entry(format!("{id}:{owner}"))
+                .or_default()
+                .user_waits
+                .extend(waits);
         }
         samples
     }

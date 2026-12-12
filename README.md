@@ -109,7 +109,7 @@ Chronolume 是为 **Codex、Claude Code、OpenCode、DeepSeek Harness、WorkBudd
 <details>
 <summary><strong>本地价格表</strong> · 编辑价格，预览官方差异后再更新</summary>
 
-价格单位为 USD / 1M Token。修改后重算本地汇总；官方价格检查只在主动触发后联网，并在应用前展示差异。
+价格表中每个模型占一行。模型有多个计价档位时，可在该行切换档位，查看或编辑对应的单价。价格单位为 USD / 1M Token。修改后重算本地汇总。官方价格检查只在主动触发后联网，并在应用前展示差异。
 
 [![本地价格表：内置快照、编辑入口与官方更新检查](docs/images/chronolume-prices.png)](docs/images/chronolume-prices.png)
 

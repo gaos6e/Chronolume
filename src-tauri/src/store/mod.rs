@@ -75,6 +75,15 @@ const MIGRATIONS: &[(i64, &str)] = &[
         15,
         include_str!("../../migrations/0015_native_timed_output.sql"),
     ),
+    (
+        16,
+        concat!(
+            include_str!("../../migrations/0016_collect_alias_timing.sql"),
+            include_str!("../../migrations/merge_model_usage.sql"),
+            include_str!("../../migrations/0013_reasoning_effort.sql"),
+            include_str!("../../migrations/0016_catalog_aliases.sql")
+        ),
+    ),
 ];
 
 /// v2 分析库的深 Module。连接配置、迁移、池化和事务策略留在实现内部。
@@ -357,7 +366,7 @@ mod tests {
             }
             drop(connection);
             let store = UsageStore::open(&path).unwrap();
-            assert_eq!(store.schema_version().unwrap(), 15);
+            assert_eq!(store.schema_version().unwrap(), 16);
             assert_eq!(store.app_setting("builtin-pricing-revision").unwrap(), None);
             store.with_reader(|connection| {
                 let summary:(i64,i64,i64,i64)=connection.query_row("SELECT total_tokens,active_ms,priced_cost_microusd,session_count FROM daily_usage_rollups WHERE model_raw='deepseek-v4.1-flash'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
@@ -426,7 +435,7 @@ mod tests {
         }
         drop(connection);
         let store = UsageStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 15);
+        assert_eq!(store.schema_version().unwrap(), 16);
         store.with_reader(|connection| {
             assert_eq!(connection.query_row("SELECT primary_model_raw FROM sessions WHERE id='mixed'",[],|r|r.get::<_,String>(0))?,"gpt-6.1-sol");
             let daily:(i64,i64,i64,i64,i64)=connection.query_row("SELECT total_tokens,active_ms,priced_cost_microusd,cache_write_tokens,reported_cost_microusd FROM session_daily_usage WHERE session_id='mixed' AND model_raw='gpt-6.1-sol'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
@@ -461,7 +470,7 @@ mod tests {
     fn creates_required_schema_and_passes_integrity_check() {
         let store = UsageStore::open_in_memory().expect("open test database");
 
-        assert_eq!(store.schema_version().expect("schema version"), 15);
+        assert_eq!(store.schema_version().expect("schema version"), 16);
         assert!(store.integrity_check().expect("integrity check"));
 
         let required = [
@@ -591,6 +600,62 @@ mod tests {
     }
 
     #[test]
+    fn catalog_upgrade_merges_alias_timing_and_preserves_custom_prices() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("catalog.sqlite3");
+        let db = database_at_version(&path, 15);
+        db.execute_batch(
+            "INSERT INTO workspaces(id,normalized_path,display_name,created_at_ms,updated_at_ms)
+                 VALUES ('w','C:/demo','demo',0,0);
+             INSERT INTO sessions(id,workspace_id,synthetic_title,parser_version,updated_at_ms)
+                 VALUES ('antigravity:s','w','Test',1,0), ('long','w','Long',1,0);
+             INSERT INTO source_files(source_key,relative_path,source_kind,session_id,parser_version)
+                 VALUES ('a','a','session','antigravity:s',11), ('b','b','session','long',11);
+             INSERT INTO session_model_segments(session_id,segment_index,started_at_ms,ended_at_ms,
+                 model_provider,model_raw,pricing_model_id,input_tokens)
+                 VALUES ('long',0,0,1,'openai','gpt-6.3-astra','gpt-6.3-astra',272001);
+             INSERT INTO session_daily_usage(session_id,local_date,timezone_id,day_start_utc_ms,
+                 day_end_utc_ms,workspace_id,model_provider,model_raw,pricing_model_id,archived,
+                 active_ms,output_tokens,total_tokens,timed_output_tokens,tps_excluded_ms)
+                 VALUES ('antigravity:s','2026-12-10','UTC',0,1,'w','custom','glm5.4','glm5.4',0,400,13,13,11,7),
+                        ('antigravity:s','2026-12-10','UTC',0,1,'w','custom','glm-5.4','glm-5.4',0,500,17,17,15,5);
+             INSERT INTO model_prices(pricing_id,provider,display_name,input_per_million_usd,
+                 output_per_million_usd,cache_read_per_million_usd,default_input_per_million_usd,
+                 default_output_per_million_usd,default_cache_read_per_million_usd,
+                 is_builtin,is_overridden,is_deleted,revision,created_at_ms,updated_at_ms)
+                 VALUES ('glm5.4','custom','My GLM','1','3','0.1','1','3','0.1',0,0,0,1,0,1);",
+        ).unwrap();
+        drop(db);
+        let store = UsageStore::open(path).unwrap();
+        store.seed_builtin_prices().unwrap();
+        store.reprice_all(chrono_tz::UTC).unwrap();
+        store
+            .with_reader(|db| {
+                let totals: (i64, i64, i64, i64, i64) = db.query_row(
+                    "SELECT COUNT(*), SUM(total_tokens), SUM(timed_output_tokens),
+                        SUM(tps_excluded_ms), SUM(priced_cost_microusd)
+                 FROM session_daily_usage WHERE model_raw = 'glm-5.4'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )?;
+                assert_eq!(totals, (1, 30, 26, 12, 90));
+                let replay: String = db.query_row(
+                    "SELECT group_concat(session_id) FROM source_files WHERE parser_version = 0",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(replay, "long");
+                Ok(())
+            })
+            .unwrap();
+        let prices = store.model_prices(false).unwrap();
+        let price = prices.iter().find(|p| p.pricing_id == "glm-5.4").unwrap();
+        assert!(price.is_overridden && price.is_builtin);
+        assert_eq!(price.display_name, "My GLM");
+        assert_eq!(price.provider, "zai");
+    }
+
+    #[test]
     fn splits_v13_workspace_history_and_preferences_by_agent() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("v13.sqlite3");
@@ -675,7 +740,7 @@ mod tests {
         }
         drop(connection);
         let store = UsageStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 15);
+        assert_eq!(store.schema_version().unwrap(), 16);
         store.with_reader(|connection| {
             for agent in ["codex","claude","opencode"] {
                 let session:(i64,i64,i64) = connection.query_row("SELECT total_tokens,cache_write_tokens,reported_cost_microusd FROM sessions WHERE agent=?1",[agent],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?)))?;
@@ -783,7 +848,7 @@ mod tests {
         connection.execute_batch("INSERT INTO source_files (source_key, relative_path, source_kind, file_size, mtime_ns, prefix_hash, parser_version, safe_offset, complete_line_offset, open_task_turn_id, open_task_started_at_ms) VALUES ('jsonl:existing', 'sessions/existing.jsonl', 'session', 1000, 1, 'hash', 10, 123, 123, 'existing-turn', 1000);").unwrap();
         drop(connection);
         let store = UsageStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 15);
+        assert_eq!(store.schema_version().unwrap(), 16);
         let checkpoint = store.source_checkpoints().unwrap().remove(0);
         assert_eq!(checkpoint.cursor.safe_offset, 123);
         assert_eq!(checkpoint.parser_version, 10);
@@ -811,7 +876,7 @@ mod tests {
         connection.execute_batch("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at_ms INTEGER NOT NULL) STRICT; INSERT INTO schema_migrations VALUES (2, 'migration_0002', 0); INSERT INTO source_files (source_key, relative_path, source_kind, file_size, mtime_ns, prefix_hash, parser_version, safe_offset, complete_line_offset, open_task_turn_id, open_task_started_at_ms, contains_embedded_history) VALUES ('jsonl:existing', 'sessions/existing.jsonl', 'session', 1000, 1, 'hash', 8, 123, 123, 'existing-turn', 1000, 1);").unwrap();
         drop(connection);
         let store = UsageStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 15);
+        assert_eq!(store.schema_version().unwrap(), 16);
         let checkpoint = store.source_checkpoints().unwrap().remove(0);
         assert_eq!(checkpoint.cursor.safe_offset, 123);
         assert_eq!(
@@ -852,7 +917,7 @@ mod tests {
         drop(connection);
 
         let store = UsageStore::open(&path).expect("migrate store");
-        assert_eq!(store.schema_version().expect("schema version"), 15);
+        assert_eq!(store.schema_version().expect("schema version"), 16);
         store
             .with_reader(|connection| {
                 let column_exists: i64 = connection.query_row(

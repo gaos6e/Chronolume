@@ -216,6 +216,10 @@ fn parse_official_pricing(html: &str) -> AppResult<Vec<TrustedPriceRow>> {
 
 pub(crate) fn official_display_name(pricing_id: &str) -> String {
     match pricing_id {
+        "gpt-6.3-astra" => "GPT-6.3 Astra".to_string(),
+        "gpt-6.3-astra-healthcare" => "GPT-6.3 Astra for Healthcare".to_string(),
+        "gpt-6.2-astra-healthcare" => "GPT-6.2 Astra for Healthcare".to_string(),
+        "gpt-6-luna-decision" => "GPT-6 Luna Decision".to_string(),
         "gpt-6.2-astra" => "GPT-6.2 Astra".to_string(),
         "gpt-6.2-sol" => "GPT-6.2 Sol".to_string(),
         "gpt-6.2-astra-law" => "GPT-6.2 Astra for Law".to_string(),

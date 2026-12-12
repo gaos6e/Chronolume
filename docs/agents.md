@@ -34,7 +34,7 @@ Windows 的 `~` 是本机用户主目录，OpenCode 同样使用 `.local/share/o
 
 `hy4free` 等平台路由标签统一为基础模型名，Flash、Preview 等独立型号仍分别统计。即使来源平台缺失，日志中有明确型号的用量也可按模型查询。缺少型号的历史用量保留在总量和会话里，价格缺失的型号按原名显示为未定价。
 
-DeepSeek 根据请求 UTC 时间选择峰谷价。部分 Anthropic、Gemini、MiniMax、Qwen、Grok 型号根据单次请求输入选择上下文档位。已记录的计价档位随永久摘要保留，旧摘要缺少请求档位时按标准价估算。Anthropic 和 Kimi 的原生 1 小时缓存写入按输入价 2 倍计算。
+DeepSeek 根据请求 UTC 时间选择峰谷价。OpenAI、Anthropic、Gemini、MiniMax、Qwen、Grok 和 Meta 的部分型号根据单次请求输入选择上下文档位。已记录的计价档位随永久摘要保留，旧摘要缺少请求档位时按基础价估算。Anthropic、Kimi 和 Qwen4-35B-A3B 的原生 1 小时缓存写入按输入价的 2 倍计算。
 
 日志自带成本保存在独立 `reportedCostMicrousd` 字段。当前仅“检查 OpenAI 更新”执行用户主动触发的联网价格检查，其他品牌随内置快照交付。
 
@@ -95,7 +95,9 @@ Token 以 `model_usage` 为唯一来源，每个原生请求 ID 计入一次，�
 
 同一数据根目录下的 `conversations/<会话 ID>.db` 提供原生计时。Chronolume 将模型步骤的 `created_at` 到 `finished_generating_at` 计为生成区间，缺少生成结束时间时使用 `completed_at`。关联工具使用自己的 `started_at` 和 `completed_at`。同一会话内重叠的时间只计算一次。
 
-TPS 使用有原生生成区间的输出 Token，除以这些步骤及关联工具的活跃秒数。仅有工具计时的步骤仍贡献活跃时长。首字延迟取生成记录的 `time_to_first_token`，每次生成计一个样本。同步时会自动补算可读取的历史计时。缺少相应数据的指标显示为 `—`，Token 和成本仍按会话日志统计。
+TPS 使用有原生生成区间的输出 Token，除以这些步骤及关联工具的活跃秒数。等待用户回答 `ask_question` 的时间从 TPS 分母中扣除。生成问题的耗时和等待期间并行执行的工作仍计入一次。会话活跃时长保留完整的工具执行区间。
+
+首字延迟取生成记录的 `time_to_first_token`，每次生成计一个样本。同步时会自动补算可读取的历史计时。缺少相应数据的指标显示为 `—`，Token 和成本仍按会话日志统计。
 
 2026-11-21 在 Windows 桌面版日志上逐会话独立复算，共 8 个会话、74 个带用量的模型步骤、6,016,622 Token、66 次工具调用。再次同步处理 0 个会话，16 份日志、摘要库及其辅助文件的 SHA-256 均保持一致。CLI 与 IDE 目录通过合成样本验证，macOS 尚未进行真机验收。
 

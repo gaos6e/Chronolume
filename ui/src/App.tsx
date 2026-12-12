@@ -345,7 +345,7 @@ function Workspace({ bootstrap }: { bootstrap?: BootstrapStatus }) {
         </Suspense></ErrorBoundary>
 
         <footer className="app-footer">
-          <span>Chronolume {bootstrap?.appVersion ?? '2.4.0'}</span>
+          <span>Chronolume {bootstrap?.appVersion ?? '2.4.1'}</span>
           <span>Schema v{bootstrap?.schemaVersion ?? '…'}</span>
           <span>{bootstrap ? formatBytes(bootstrap.databaseSizeBytes) : '—'} {t('本地索引')}</span>
           {dashboard.isFetching && <span className="footer-refreshing">{t('正在刷新查询')}</span>}

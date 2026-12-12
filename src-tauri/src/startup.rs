@@ -177,8 +177,8 @@ fn prepare_pricing(
     let marker = store.app_setting("builtin-pricing-revision")?;
     let expected = BUILTIN_PRICING_REVISION.to_string();
     if marker.as_deref() != Some(expected.as_str()) {
-        // The November 17 catalog introduced request-level brackets. Later flat-rate
-        // additions can be priced from permanent token summaries.
+        // Pre-November 17 catalogs lacked request brackets. Schema 16 separately
+        // schedules only the sessions affected by the December additions.
         if marker
             .and_then(|value| value.parse::<i64>().ok())
             .unwrap_or(0)

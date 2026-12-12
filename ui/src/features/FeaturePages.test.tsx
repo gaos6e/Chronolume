@@ -116,21 +116,53 @@ describe('feature pages', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存并同步' }));
     await waitFor(() => expect(api.saveSourceSettings).toHaveBeenLastCalledWith(expect.objectContaining({ zcode: 'E:/zcode/cli/db/db.sqlite', workbuddyCli: 'E:/workbuddyCli' })));
   });
-  it('filters official price rows and keeps the source link and zero rates visible', async () => {
-    api.getModels.mockResolvedValue({ items: [], total: 0, page: 0, pageSize: 30 });
+  it('lists each model once and filters, edits, and displays the selected price tier', async () => {
+    const peak = {
+      provider: 'deepseek', pricingId: 'deepseek-v4-pro', displayName: 'DeepSeek V4 Pro',
+      inputPerMillionUsd: '1.32', outputPerMillionUsd: '3.96', cacheReadPerMillionUsd: '0.044',
+      isBuiltin: true, isDeleted: false, isOverridden: false, revision: 1,
+      sourceUrl: 'https://api-docs.deepseek.com/quick_start/pricing/', pricingNote: '高峰价',
+    };
+    const offPeak = {
+      ...peak, pricingId: 'deepseek-v4-pro@offpeak', displayName: 'deepseek-v4-pro · offpeak',
+      inputPerMillionUsd: '0.66', outputPerMillionUsd: '1.98', pricingNote: '非高峰时段',
+    };
+    api.getModels.mockResolvedValue({ total: 1, page: 0, pageSize: 30, items: [{
+      model: peak.pricingId, pricingModelId: offPeak.pricingId, sessionCount: 1,
+      inputTokens: 20, freshInputTokens: 20, cachedInputTokens: 0, outputTokens: 0,
+      totalTokens: 20, reasoningTokens: 0, estimatedCostMicrousd: 20, unpricedEventCount: 0,
+      firstTokenLatencySampleCount: 0,
+    }] });
     api.listModelPrices.mockResolvedValue([
-      {provider:'deepseek',pricingId:'deepseek-v4-pro',displayName:'DeepSeek V4 Pro',inputPerMillionUsd:'1.32',outputPerMillionUsd:'3.96',cacheReadPerMillionUsd:'0.044',isBuiltin:true,isDeleted:false,isOverridden:false,revision:1,sourceUrl:'https://api-docs.deepseek.com/quick_start/pricing/',pricingNote:'高峰价'},
+      offPeak, peak,
       {provider:'zai',pricingId:'glm-4.7-flash',displayName:'GLM-4.7-Flash',inputPerMillionUsd:'0',outputPerMillionUsd:'0',cacheReadPerMillionUsd:'0',isBuiltin:true,isDeleted:false,isOverridden:false,revision:1,sourceUrl:'https://docs.z.ai/guides/overview/pricing'},
     ]);
     renderPage(<ModelsPage filters={filters} />);
+    expect(await screen.findByText(peak.pricingId)).toBeInTheDocument();
+    expect(screen.queryByText(/@offpeak/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('tab', { name: '价格表' }));
-    expect(await screen.findByText('DeepSeek V4 Pro')).toBeInTheDocument();
-    expect(screen.getAllByRole('link', { name: '官网价格' })[0]).toHaveAttribute('href','https://api-docs.deepseek.com/quick_start/pricing/');
+    const row = within(await screen.findByRole('row', { name: /DeepSeek V4 Pro/ }));
+    expect(screen.getAllByRole('row')).toHaveLength(3); // Two models and the header.
+    expect(screen.getByText('2 / 2')).toBeInTheDocument();
+    expect(row.getByText('$1.32')).toBeInTheDocument();
+    expect(row.getByRole('link', { name: '官网价格' })).toHaveAttribute('href', peak.sourceUrl);
+    const search = screen.getByRole('searchbox', { name: '查找模型' });
+    fireEvent.change(search, { target: { value: '@offpeak' } });
+    expect(screen.getByText('1 / 2')).toBeInTheDocument();
+    expect(row.getByText('$0.66')).toBeInTheDocument();
+    fireEvent.change(search, { target: { value: '' } });
+    fireEvent.change(row.getByRole('combobox', { name: 'DeepSeek V4 Pro 的计价档位' }), { target: { value: offPeak.pricingId } });
+    expect(row.getByText('非高峰时段')).toBeInTheDocument();
+    fireEvent.click(row.getByRole('button', { name: '编辑价格' }));
+    expect(screen.getByLabelText('计价 ID')).toHaveValue(offPeak.pricingId);
+    fireEvent.change(screen.getByLabelText('输出'), { target: { value: '2' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存并重算' }));
+    await waitFor(() => expect(api.saveModelPrice).toHaveBeenCalledWith(expect.objectContaining({ pricingId: offPeak.pricingId, outputPerMillionUsd: '2' })));
     fireEvent.change(screen.getByRole('combobox',{name:'价格来源'}),{target:{value:'zai'}});
     expect(screen.queryByText('DeepSeek V4 Pro')).not.toBeInTheDocument();
     expect(screen.getByText('GLM-4.7-Flash')).toBeInTheDocument();
     expect(screen.getAllByText('$0')).toHaveLength(3);
-    fireEvent.change(screen.getByRole('searchbox',{name:'查找模型'}),{target:{value:'unlisted'}});
+    fireEvent.change(search,{target:{value:'unlisted'}});
     expect(screen.getByText('没有匹配的价格。')).toBeInTheDocument();
   });
   beforeEach(async () => {
