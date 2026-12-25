@@ -772,6 +772,7 @@ button:disabled { opacity: .5; }
 .detail-metrics > div { padding: 12px; border: 1px solid rgb(255 255 255 / 6%); border-radius: 10px; background: rgb(255 255 255 / 2%); }
 .detail-metrics span { display: block; color: var(--text-muted); font-size: 0.75rem; }
 .detail-metrics strong { display: block; margin-top: 6px; }
+.detail-metrics small { display: block; margin-top: 4px; color: var(--text-muted); font-size: .75rem; }
 .compact-list { display: grid; }
 .compact-list > div { padding: 9px 0; display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--border-soft); color: var(--text-secondary); font-size: .8125rem; }
 .compact-list > div:last-child { border-bottom: 0; }

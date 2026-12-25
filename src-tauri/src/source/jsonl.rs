@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::DateTime;
@@ -37,8 +37,19 @@ pub(super) fn stream_jsonl(
     let mut skipping_embedded_history = cursor.contains_embedded_history;
     let start_offset = cursor.safe_offset;
     let mut file = File::open(&change.path)?;
-    file.seek(SeekFrom::Start(start_offset))?;
-    let mut reader = BufReader::with_capacity(128 * 1024, file);
+    let compressed = super::is_zstd(&change.path);
+    let input: Box<dyn Read> = if compressed {
+        // Compressed files are immutable snapshots. Event offsets refer to the
+        // decoded stream; the checkpoint always refers to the on-disk file.
+        if change.action != ChangeAction::Replay {
+            return Err(AppError::filesystem());
+        }
+        Box::new(zstd::stream::read::Decoder::new(file)?)
+    } else {
+        file.seek(SeekFrom::Start(start_offset))?;
+        Box::new(file)
+    };
+    let mut reader = BufReader::with_capacity(128 * 1024, input);
     let mut line = Vec::with_capacity(16 * 1024);
     let mut records_emitted = 0_u64;
     let mut parse_failures = 0_u64;
@@ -70,12 +81,15 @@ pub(super) fn stream_jsonl(
         let next_offset = line_start.saturating_add(length as u64);
         // Parent snapshots can be gigabytes long. While skipping one, only
         // inspect lines that could contain the owner-resume metadata.
-        let could_resume_owner = line
-            .windows(b"\"session_meta\"".len())
-            .any(|window| window == b"\"session_meta\"");
-        if !line.iter().all(u8::is_ascii_whitespace)
-            && (!skipping_embedded_history || could_resume_owner)
-        {
+        let could_resume_owner = !skipping_embedded_history
+            || [
+                b"\"session_meta\"".as_slice(),
+                b"\"thread_settings_applied\"",
+                b"\"token_usage_record\"",
+            ]
+            .iter()
+            .any(|needle| line.windows(needle.len()).any(|w| w == *needle));
+        if could_resume_owner && !line.iter().all(u8::is_ascii_whitespace) {
             match serde_json::from_slice::<Value>(&line) {
                 Ok(value) => {
                     if skipping_embedded_history {
@@ -111,6 +125,17 @@ pub(super) fn stream_jsonl(
         cursor.complete_line_offset = next_offset;
     }
 
+    if compressed {
+        let position = if cancelled || incomplete_tail {
+            0
+        } else {
+            change.file_size
+        };
+        cursor.safe_offset = position;
+        cursor.complete_line_offset = position;
+        bytes_read = change.file_size;
+    }
+
     Ok(StreamOutcome {
         cursor,
         bytes_read,
@@ -125,13 +150,117 @@ fn resumes_owner_session(value: &Value, owner_session_id: Option<&str>) -> bool 
     let Some(owner_session_id) = owner_session_id else {
         return false;
     };
-    if value.get("type").and_then(Value::as_str) != Some("session_meta") {
-        return false;
-    }
     let Some(payload) = value.get("payload").and_then(Value::as_object) else {
         return false;
     };
-    session_metadata_id(payload) == Some(owner_session_id)
+    match value.get("type").and_then(Value::as_str) {
+        Some("session_meta") => session_metadata_id(payload) == Some(owner_session_id),
+        Some("event_msg")
+            if payload.get("type").and_then(Value::as_str) == Some("thread_settings_applied") =>
+        {
+            payload.get("thread_id").and_then(Value::as_str) == Some(owner_session_id)
+        }
+        Some("token_usage_record") => {
+            payload.get("thread_id").and_then(Value::as_str) == Some(owner_session_id)
+        }
+        _ => false,
+    }
+}
+
+impl super::CodexUsageCursor {
+    pub(crate) fn copy_response_state(&mut self, other: Self) {
+        self.response_start_ms = other.response_start_ms;
+        self.response_end_ms = other.response_end_ms;
+        self.awaiting_tool = other.awaiting_tool;
+        self.pending_tool_response = other.pending_tool_response;
+        self.last_response_hash = other.last_response_hash;
+    }
+
+    // Only keep timestamps and a digest across appends. A tool result, not the
+    // call that launched it, starts the next window (including parallel calls).
+    fn observe_response(
+        &mut self,
+        kind: &str,
+        payload: &serde_json::Map<String, Value>,
+        time: i64,
+    ) {
+        let item = payload.get("type").and_then(Value::as_str);
+        let role = payload.get("role").and_then(Value::as_str);
+        match (kind, item, role) {
+            ("event_msg", Some("task_started" | "user_message"), _)
+            | ("response_item", Some("message"), Some("user")) => {
+                self.pending_tool_response = None;
+                self.response_start_ms = Some(time);
+                self.response_end_ms = None;
+                self.awaiting_tool = false;
+            }
+            (
+                "response_item",
+                Some(
+                    "function_call_output" | "custom_tool_call_output" | "local_shell_call_output",
+                ),
+                _,
+            ) => {
+                if self.awaiting_tool {
+                    self.pending_tool_response = self
+                        .response_start_ms
+                        .zip(self.response_end_ms)
+                        .filter(|(start, end)| end > start && *end <= time);
+                }
+                self.response_start_ms = Some(time);
+                self.response_end_ms = None;
+                self.awaiting_tool = false;
+            }
+            (
+                "response_item",
+                Some("function_call" | "custom_tool_call" | "local_shell_call"),
+                _,
+            ) => {
+                self.pending_tool_response = None;
+                self.response_end_ms = Some(time);
+                self.awaiting_tool = true;
+            }
+            ("response_item", Some("message"), Some("assistant")) => {
+                self.pending_tool_response = None;
+                self.response_end_ms = Some(time);
+            }
+            ("event_msg", Some("task_complete" | "task_completed" | "turn_aborted"), _)
+            | ("session_meta" | "compacted", _, _) => {
+                self.pending_tool_response = None;
+                self.response_start_ms = None;
+                self.response_end_ms = None;
+                self.awaiting_tool = false;
+            }
+            _ => {}
+        }
+    }
+
+    fn finish_response(
+        &mut self,
+        time: i64,
+        native_id: Option<&str>,
+    ) -> Option<super::ResponseTiming> {
+        if let Some(id) = native_id {
+            let digest = blake3::hash(id.as_bytes()).to_hex().to_string();
+            if self.last_response_hash.as_ref() == Some(&digest) {
+                return None;
+            }
+            self.last_response_hash = Some(digest);
+        }
+        if let Some((start, end)) = self.pending_tool_response.take() {
+            return super::ResponseTiming::new(start, end, true).filter(|_| end <= time);
+        }
+        let start = self.response_start_ms.take();
+        let end = self.response_end_ms.take().unwrap_or(time);
+        // Do not create an anchor from a free-standing usage notification.
+        // Without a preceding input even a positive timestamp gap is ambiguous.
+        if !self.awaiting_tool && start.is_some_and(|t| time >= t) {
+            self.response_start_ms = Some(time);
+        }
+        start
+            .filter(|_| end <= time)
+            .and_then(|start| super::ResponseTiming::new(start, end, true))
+    }
 }
 
 fn parse_value(
@@ -152,6 +281,9 @@ fn parse_value(
             cursor.user_wait_timing.seal(time);
         }
         cursor.user_wait_timing.observe(event_type, payload, time);
+        cursor
+            .codex_usage
+            .observe_response(event_type, payload, time);
     }
 
     match event_type {
@@ -164,6 +296,13 @@ fn parse_value(
         ),
         "turn_context" => parse_turn_context(payload, occurred_at_ms, byte_offset, cursor),
         "event_msg" => parse_event_message(payload, occurred_at_ms, byte_offset, cursor),
+        "token_usage_record" => parse_native_usage(
+            payload,
+            occurred_at_ms,
+            byte_offset,
+            cursor,
+            owner_session_id.as_deref(),
+        ),
         "response_item" => parse_tool_call(payload, occurred_at_ms, byte_offset, cursor),
         _ => Vec::new(),
     }
@@ -320,12 +459,83 @@ fn parse_event_message(
     }
 }
 
+fn parse_native_usage(
+    payload: &serde_json::Map<String, Value>,
+    occurred_at_ms: Option<i64>,
+    byte_offset: u64,
+    cursor: &mut SourceCursor,
+    owner: Option<&str>,
+) -> Vec<ParsedRecord> {
+    let Some(thread) = payload
+        .get("thread_id")
+        .and_then(Value::as_str)
+        .filter(|thread| !thread.is_empty() && Some(*thread) == owner)
+    else {
+        return Vec::new();
+    };
+    let Some(response) = payload
+        .get("response_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+    else {
+        return Vec::new();
+    };
+    let Some(usage) = payload.get("usage").and_then(parse_token_values) else {
+        return Vec::new();
+    };
+    if occurred_at_ms.is_none()
+        || usage
+            .input
+            .checked_add(usage.output)
+            .is_none_or(|t| t == 0 || t > i64::MAX as u64)
+        || usage.cached.saturating_add(usage.write) > usage.input
+        || usage.reasoning > usage.output
+    {
+        return Vec::new();
+    }
+    if let Some(model) = payload
+        .get("model")
+        .and_then(Value::as_str)
+        .filter(|m| !m.trim().is_empty())
+    {
+        cursor.current_model_raw = Some(canonical_model_name(model));
+        cursor.current_pricing_model_id = Some(normalize_model_id(model).exact);
+    }
+    if let Some(total) = payload
+        .get("thread_token_usage")
+        .and_then(parse_token_values)
+    {
+        store_cumulative(total, cursor);
+    }
+    // A response may be followed by several UI token_count notifications,
+    // including zeroed compaction totals. Only the native request is billable.
+    cursor.codex_usage.native = true;
+    usage_record(
+        usage,
+        occurred_at_ms,
+        byte_offset,
+        cursor,
+        Some(format!("codex:{thread}:{response}")),
+    )
+}
+
+fn store_cumulative(total: TokenValues, cursor: &mut SourceCursor) {
+    cursor.cumulative_input_tokens = total.input;
+    cursor.cumulative_cached_input_tokens = total.cached;
+    cursor.cumulative_output_tokens = total.output;
+    cursor.cumulative_reasoning_tokens = total.reasoning;
+    cursor.codex_usage.cumulative_write = total.write;
+}
+
 fn parse_token_count(
     payload: &serde_json::Map<String, Value>,
     occurred_at_ms: Option<i64>,
     byte_offset: u64,
     cursor: &mut SourceCursor,
 ) -> Vec<ParsedRecord> {
+    if cursor.codex_usage.native {
+        return Vec::new();
+    }
     let Some(info) = payload.get("info").and_then(Value::as_object) else {
         return Vec::new();
     };
@@ -360,15 +570,42 @@ fn parse_token_count(
             return Vec::new();
         };
     if let Some(total) = cumulative {
-        cursor.cumulative_input_tokens = total.input;
-        cursor.cumulative_cached_input_tokens = total.cached;
-        cursor.cumulative_output_tokens = total.output;
-        cursor.cumulative_reasoning_tokens = total.reasoning;
+        let signature = [
+            usage.input,
+            usage.cached,
+            usage.write,
+            usage.output,
+            usage.reasoning,
+        ];
+        let duplicate = cursor.codex_usage.last_report == Some(signature)
+            && total.input == cursor.cumulative_input_tokens
+            && total.cached == cursor.cumulative_cached_input_tokens
+            && total.write == cursor.codex_usage.cumulative_write
+            && total.output == cursor.cumulative_output_tokens
+            && total.reasoning == cursor.cumulative_reasoning_tokens;
+        if duplicate {
+            return Vec::new();
+        }
+        store_cumulative(total, cursor);
+        cursor.codex_usage.last_report = Some(signature);
+    } else {
+        // Equal independent requests are legitimate without a cumulative counter.
+        cursor.codex_usage.last_report = None;
     }
+    usage_record(usage, occurred_at_ms, byte_offset, cursor, None)
+}
 
+fn usage_record(
+    usage: TokenValues,
+    occurred_at_ms: Option<i64>,
+    byte_offset: u64,
+    cursor: &mut SourceCursor,
+    native_event_id: Option<String>,
+) -> Vec<ParsedRecord> {
     let cached = usage.cached.min(usage.input);
+    let write = usage.write.min(usage.input - cached);
     let reasoning = usage.reasoning.min(usage.output);
-    let fresh = usage.input.saturating_sub(cached);
+    let fresh = usage.input - cached - write;
     if usage.input == 0 && usage.output == 0 && reasoning == 0 {
         return Vec::new();
     }
@@ -385,11 +622,15 @@ fn parse_token_count(
         .clone()
         .unwrap_or_else(|| normalize_model_id(&model_raw).exact);
     vec![ParsedRecord::Usage(UsageEvent {
+        response: cursor
+            .codex_usage
+            .finish_response(occurred_at_ms, native_event_id.as_deref())
+            .filter(|_| usage.output > 0),
         timed_output_tokens: None,
-        cache_write_tokens: 0,
+        cache_write_tokens: write,
         cache_write_1h_tokens: 0,
         reported_cost_microusd: None,
-        native_event_id: None,
+        native_event_id,
         byte_offset,
         event_ordinal: ordinal,
         occurred_at_ms,
@@ -584,6 +825,7 @@ fn set_current_model(
 #[derive(Debug, Clone, Copy)]
 struct TokenValues {
     input: u64,
+    write: u64,
     cached: u64,
     output: u64,
     reasoning: u64,
@@ -592,6 +834,10 @@ struct TokenValues {
 fn parse_token_values(value: &Value) -> Option<TokenValues> {
     let object = value.as_object()?;
     Some(TokenValues {
+        write: object
+            .get("cache_write_input_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
         input: object
             .get("input_tokens")
             .and_then(Value::as_u64)
@@ -614,6 +860,9 @@ fn parse_token_values(value: &Value) -> Option<TokenValues> {
 
 fn delta_from_cursor(current: &TokenValues, cursor: &SourceCursor) -> TokenValues {
     TokenValues {
+        write: current
+            .write
+            .saturating_sub(cursor.codex_usage.cumulative_write),
         input: current.input.saturating_sub(cursor.cumulative_input_tokens),
         cached: current
             .cached
@@ -672,6 +921,42 @@ mod tests {
 
     use super::*;
     use crate::source::{SourceKind, prefix_hash};
+
+    #[test]
+    fn delayed_usage_does_not_charge_tool_time_or_consume_the_next_response_anchor() {
+        let mut cursor = SourceCursor::default();
+        let timing = &mut cursor.codex_usage;
+        let mut observe = |kind, item, time| {
+            timing.observe_response(kind, json!({"type":item}).as_object().unwrap(), time)
+        };
+        observe("event_msg", "task_started", 1000);
+        observe("response_item", "function_call", 3000);
+        observe("response_item", "function_call_output", 63000);
+        observe("response_item", "custom_tool_call_output", 64000);
+        let encoded = serde_json::to_string(&cursor.codex_usage).unwrap();
+        let mut resumed: crate::source::CodexUsageCursor = serde_json::from_str(&encoded).unwrap();
+        let first = resumed.finish_response(64001, Some("private-id")).unwrap();
+        assert_eq!((first.duration_ms, first.end_ms), (2000, 3000));
+        assert_eq!(resumed.finish_response(64002, Some("private-id")), None);
+        assert!(
+            !serde_json::to_string(&resumed)
+                .unwrap()
+                .contains("private-id")
+        );
+        assert_eq!(
+            resumed
+                .finish_response(68000, Some("second"))
+                .unwrap()
+                .duration_ms,
+            4000
+        );
+        resumed.observe_response(
+            "event_msg",
+            json!({"type":"turn_aborted"}).as_object().unwrap(),
+            69000,
+        );
+        assert_eq!(resumed.finish_response(80000, None), None);
+    }
 
     fn line(value: &Value) -> String {
         serde_json::to_string(&value).unwrap()

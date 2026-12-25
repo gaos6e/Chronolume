@@ -108,6 +108,10 @@ pub(super) fn prices() -> Vec<ModelPrice> {
     prices
 }
 
+pub(crate) fn has_long_tier(provider: &str, id: &str) -> bool {
+    model(provider, id).is_some_and(|model| model.tiers.iter().any(|tier| tier.suffix == "long"))
+}
+
 pub fn cache_read_known(provider: &str, id: &str) -> bool {
     model(provider, id).is_none_or(|model| {
         id.split_once('@')
@@ -147,11 +151,11 @@ fn deepseek_off_peak(at: i64) -> bool {
     let Some(time) = chrono::DateTime::<Utc>::from_timestamp_millis(at) else {
         return false;
     };
-    // Calendar snapshot: 国办发明电〔2025〕7号. Weekend make-up work days
+    // Calendar snapshots: 国办发明电〔2025〕7号 and 〔2026〕10号. Weekend make-up days
     // remain off-peak because DeepSeek's published rule is Monday–Friday.
     let date = time.with_timezone(&chrono_tz::Asia::Shanghai);
-    let holiday = date.year() == 2026
-        && matches!(
+    let holiday = match date.year() {
+        2026 => matches!(
             (date.month(), date.day()),
             (1, 1..=3)
                 | (2, 15..=23)
@@ -160,7 +164,13 @@ fn deepseek_off_peak(at: i64) -> bool {
                 | (6, 19..=21)
                 | (9, 25..=27)
                 | (10, 1..=7)
-        );
+        ),
+        2027 => matches!(
+            (date.month(), date.day()),
+            (1, 1..=3) | (2, 5..=13) | (4, 3..=5) | (5, 1..=5) | (6, 9) | (9, 15) | (10, 1..=7)
+        ),
+        _ => false,
+    };
     time.weekday().number_from_monday() > 5 || holiday || !matches!(time.hour(), 1..=3 | 6..=9)
 }
 

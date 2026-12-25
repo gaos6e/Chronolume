@@ -191,6 +191,15 @@ export interface WorkspaceRow {
   lastActivityAtMs?: number;
 }
 
+export interface TpsTiming {
+  measuredOutput: number;
+  totalOutput: number;
+  durationMs: number;
+  sampleCount: number;
+  estimatedCount: number;
+  coverage: number | null;
+}
+
 export interface SessionRow {
   agent?: string;
   parentSessionId?: string;
@@ -217,6 +226,7 @@ export interface SessionRow {
   outputTokens: number;
   reasoningTokens: number;
   tokensPerSecond: number | null;
+  tpsTiming?: TpsTiming;
   averageFirstTokenLatencyMs: number | null;
   firstTokenLatencySampleCount: number;
   estimatedCostMicrousd?: number;
@@ -241,6 +251,7 @@ export interface ModelRow {
   unpricedEventCount: number;
   averageCostMicrousdPerMillionTokens?: number;
   averageTokensPerSecond: number | null;
+  tpsTiming?: TpsTiming;
   averageFirstTokenLatencyMs: number | null;
   firstTokenLatencySampleCount: number;
   lastUsedAtMs?: number;

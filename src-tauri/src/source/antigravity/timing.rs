@@ -176,13 +176,22 @@ impl Ledger {
             };
             let key = format!("{id}:{index}");
             // Transcripts usually truncate their timestamp to whole seconds.
-            if start / 1000 != snapshot.messages[&key].timestamp / 1000 || step.tool_call.is_some()
-            {
+            let Some(message) = snapshot.messages.get_mut(&key) else {
+                continue;
+            };
+            if start / 1000 != message.timestamp / 1000 || step.tool_call.is_some() {
                 mismatched.insert(index);
                 continue;
             }
-            let end = timestamp(&step.finished_generating).or_else(|| timestamp(&step.completed));
+            let finished = timestamp(&step.finished_generating);
+            let completed = timestamp(&step.completed);
+            let end = finished.or(completed);
             if let Some(end) = end.filter(|&end| end > start) {
+                // Tool spans below are for activity only. A completion timestamp
+                // without a generation end cannot isolate the model response.
+                if finished.is_some() && completed.is_none_or(|completed| end <= completed) {
+                    message.response = crate::source::ResponseTiming::new(start, end, false);
+                }
                 intervals.push((start, end, index));
                 snapshot.timing.entry(key).or_default().timed_output_tokens = output;
             }

@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '../i18n';
+import { TpsValue } from '../components/TpsValue';
 import type { UsageFilters } from '../types';
 import { ActivityPage } from './activity/ActivityPage';
 import { DataPage } from './data/DataPage';
@@ -52,6 +53,19 @@ function renderPage(node: React.ReactNode) {
 }
 
 describe('feature pages', () => {
+  it('distinguishes untimed output from no output and identifies mixed timing', () => {
+    const timing = { measuredOutput: 0, totalOutput: 800, durationMs: 0, sampleCount: 0, estimatedCount: 0, coverage: 0 };
+    const view = render(<TpsValue value={null} timing={timing} description="TPS" />);
+    expect(screen.getByText('—')).toHaveAttribute('title', expect.stringContaining('缺少可匹配的请求计时'));
+    expect(screen.getByText('覆盖 0%')).toBeInTheDocument();
+    view.rerender(<TpsValue value={null} timing={{ ...timing, totalOutput: 0, coverage: null }} description="TPS" />);
+    expect(screen.queryByText(/覆盖/)).not.toBeInTheDocument();
+    view.rerender(<TpsValue value={40} description="TPS" timing={{
+      measuredOutput: 400, totalOutput: 800, durationMs: 10000, sampleCount: 3, estimatedCount: 1, coverage: 0.5,
+    }} />);
+    expect(screen.getByText('覆盖 50% · 含估算')).toHaveAttribute('title', expect.stringContaining('有效请求 3 次，其中估算 1 次'));
+  });
+
   it('saves all three Antigravity roots independently and restores automatic discovery', async () => {
     const roots = [
       { settingKey: 'antigravity', label: 'Antigravity App' },
@@ -116,6 +130,29 @@ describe('feature pages', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存并同步' }));
     await waitFor(() => expect(api.saveSourceSettings).toHaveBeenLastCalledWith(expect.objectContaining({ zcode: 'E:/zcode/cli/db/db.sqlite', workbuddyCli: 'E:/workbuddyCli' })));
   });
+  it('labels the estimate on the shared Hydrogen usage and price row', async () => {
+    const id = 'gemini-4-hydrogen';
+    api.getModels.mockResolvedValue({ total: 1, page: 0, pageSize: 30, items: [{
+      model: id, pricingModelId: id, sessionCount: 1, inputTokens: 20, freshInputTokens: 20,
+      cachedInputTokens: 0, outputTokens: 0, totalTokens: 20, reasoningTokens: 0,
+      estimatedCostMicrousd: 30, unpricedEventCount: 0, firstTokenLatencySampleCount: 0,
+    }] });
+    api.listModelPrices.mockResolvedValue([{
+      provider: 'google', pricingId: id, displayName: id, inputPerMillionUsd: '1.50',
+      outputPerMillionUsd: '7.50', cacheReadPerMillionUsd: '0.075',
+      isBuiltin: true, isDeleted: false, isOverridden: false, revision: 1,
+      sourceUrl: 'https://aistudio.google.com/docs/pricing#gemini-4-hydrogen',
+      pricingNote: 'Antigravity 的用量按 Hydrogen 标准价估算。2027-01-12 起缓存写入按输入价的 1.25 倍计费。',
+    }]);
+    renderPage(<ModelsPage filters={filters} />);
+    expect(await screen.findByText('按 Hydrogen 标准价估算')).toBeInTheDocument();
+    expect(screen.getByText(id)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: '价格表' }));
+    expect(await screen.findByRole('link', { name: '官网价格' })).toHaveAttribute('href', 'https://aistudio.google.com/docs/pricing#gemini-4-hydrogen');
+    expect(screen.queryByText(/hydrogen-tiered/i)).not.toBeInTheDocument();
+    expect(screen.getByText('Antigravity 的用量按 Hydrogen 标准价估算。2027-01-12 起缓存写入按输入价的 1.25 倍计费。')).toBeInTheDocument();
+  });
+
   it('lists each model once and filters, edits, and displays the selected price tier', async () => {
     const peak = {
       provider: 'deepseek', pricingId: 'deepseek-v4-pro', displayName: 'DeepSeek V4 Pro',
@@ -219,6 +256,7 @@ describe('feature pages', () => {
       modelProvider: 'custom', modelVendor: 'openai', latestModel: 'gpt-5.6-sol', totalTokens: 120,
       inputTokens: 90, freshInputTokens: 70, cachedInputTokens: 20, outputTokens: 30,
       averageFirstTokenLatencyMs: 1250, firstTokenLatencySampleCount: 2,
+      tpsTiming: { measuredOutput: 15, totalOutput: 30, durationMs: 30000, sampleCount: 2, estimatedCount: 2, coverage: 0.5 },
       reasoningTokens: 10, tokensPerSecond: 0.5, estimatedCostMicrousd: 5_000, unpricedEventCount: 0,
       archived: false, integrityStatus: 'complete',
     };
@@ -249,7 +287,8 @@ describe('feature pages', () => {
     const modelVendors = ['anthropic', 'openai'];
     renderPage(<SessionsPage filters={{ ...filters, modelVendors }} />);
 
-    expect(await screen.findByText('0.5 token/s')).toBeInTheDocument();
+    expect(await screen.findByText('0.5 token/s')).toHaveAttribute('title', expect.stringContaining('计时输出 15 / 30 Token'));
+    expect(screen.getByText('覆盖 50% · 估算')).toBeInTheDocument();
     expect(screen.getByText('1.25 s')).toHaveAttribute('title', expect.stringContaining('有效样本：2'));
     expect(screen.getByRole('columnheader', { name: 'TPS' })).toHaveAttribute('title', expect.stringContaining('含推理'));
     fireEvent.change(screen.getByRole('combobox', { name: '排序' }), { target: { value: 'tps' } });
@@ -265,6 +304,7 @@ describe('feature pages', () => {
     expect(screen.getByText('apply_patch · edit')).toBeInTheDocument();
     expect(within(screen.getByLabelText('会话结构化详情')).getByText(/生命周期/)).toBeInTheDocument();
     expect(within(screen.getByLabelText('会话结构化详情')).getByText('0.5 token/s')).toBeInTheDocument();
+    expect(within(screen.getByLabelText('会话结构化详情')).getByText('覆盖 50% · 估算')).toBeInTheDocument();
     expect(within(screen.getByLabelText('会话结构化详情')).getByText('1.25 s')).toBeInTheDocument();
     expect(api.getUsageEvents).toHaveBeenCalledWith('session-1', 0, 100, modelVendors);
   });
@@ -276,6 +316,7 @@ describe('feature pages', () => {
         model: 'gpt-5.6-custom', sessionCount: 1,
         inputTokens: 100, freshInputTokens: 80, cachedInputTokens: 20, outputTokens: 10,
         reasoningTokens: 5, totalTokens: 115, cacheHitRate: .2, averageTokensPerSecond: 12.34,
+        tpsTiming: { measuredOutput: 10, totalOutput: 10, durationMs: 810, sampleCount: 1, estimatedCount: 0, coverage: 1 },
         averageFirstTokenLatencyMs: 0, firstTokenLatencySampleCount: 1,
         estimatedCostMicrousd: undefined, unpricedEventCount: 1,
       }],
@@ -290,7 +331,8 @@ describe('feature pages', () => {
     expect((await screen.findAllByText('未定价')).length).toBeGreaterThan(0);
     expect(api.getModels).toHaveBeenCalledWith(expect.objectContaining({ sort: 'name', descending: true }));
     expect(screen.getByRole('columnheader', { name: '平均每百万 Token 成本' })).toBeInTheDocument();
-    expect(screen.getByText('12.3 token/s')).toBeInTheDocument();
+    expect(screen.getByText('12.3 token/s')).toHaveAttribute('title', expect.stringContaining('累计响应 0.810 秒'));
+    expect(screen.getByText('覆盖 100%')).toBeInTheDocument();
     expect(screen.getByText('0 ms')).toHaveAttribute('title', expect.stringContaining('有效样本：1'));
     expect(screen.getByRole('columnheader', { name: '平均 TPS' })).toHaveAttribute('title', expect.stringContaining('按时长加权'));
     fireEvent.change(screen.getByRole('combobox', { name: '排序' }), { target: { value: 'tps' } });

@@ -598,17 +598,33 @@ impl UsageStore {
                 )?;
             }
 
+            // The old bracket is the only evidence left for pruned days.
+            // For fully retained usage the request-level price is authoritative.
+            transaction.execute_batch(include_str!("reprice_retained.sql"))?;
+            let complete = {
+                let mut statement = transaction.prepare(
+                    "SELECT e.session_id FROM usage_events e JOIN sessions s ON s.id=e.session_id
+                     GROUP BY e.session_id HAVING SUM(e.total_tokens)=s.total_tokens
+                        AND SUM(e.input_tokens)=s.input_tokens AND SUM(e.output_tokens)=s.output_tokens"
+                )?;
+                statement.query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            for session in complete {
+                super::ingest::rebuild_session_model_segments(transaction, &session)?;
+            }
             transaction.execute(
                 "UPDATE sessions SET
                     estimated_cost_microusd = (
-                        SELECT SUM(estimated_cost_microusd)
-                        FROM session_model_segments m WHERE m.session_id = sessions.id
+                        SELECT CASE WHEN SUM(d.priced_event_count)>0 THEN SUM(d.priced_cost_microusd) END
+                        FROM session_daily_usage d WHERE d.session_id = sessions.id
                     ),
                     unpriced_event_count = COALESCE((
-                        SELECT SUM(unpriced_event_count)
-                        FROM session_model_segments m WHERE m.session_id = sessions.id
+                        SELECT SUM(d.unpriced_event_count)
+                        FROM session_daily_usage d WHERE d.session_id = sessions.id
                     ), 0),
-                    updated_at_ms = ?1",
+                    updated_at_ms = ?1
+                 WHERE EXISTS (SELECT 1 FROM session_daily_usage d WHERE d.session_id=sessions.id)",
                 [Utc::now().timestamp_millis()],
             )?;
             Ok(RepriceResult {
@@ -710,7 +726,7 @@ mod tests {
         assert_eq!(sol_61.output_per_million_usd, "10");
         assert_eq!(sol_61.cache_read_per_million_usd.as_deref(), Some("0.1"));
         assert_eq!(sol_61.cache_write_per_million_usd.as_deref(), Some("2.5"));
-        assert_eq!(sol_61.source_updated_at_ms, Some(1_793_059_200_000));
+        assert_eq!(sol_61.source_updated_at_ms, Some(1_798_070_400_000));
         let terra_61 = prices
             .iter()
             .find(|price| price.pricing_id == "gpt-6.1-terra")
@@ -724,7 +740,7 @@ mod tests {
             Some("1.25")
         );
         assert_eq!(terra_61.revision, BUILTIN_PRICING_REVISION);
-        assert_eq!(terra_61.source_updated_at_ms, Some(1_793_059_200_000));
+        assert_eq!(terra_61.source_updated_at_ms, Some(1_798_070_400_000));
         assert_eq!(
             terra_61.source_url.as_deref(),
             Some(OFFICIAL_PRICING_SOURCE)
@@ -760,13 +776,16 @@ mod tests {
             .iter()
             .find(|price| price.pricing_id == "gpt-5.6-sol")
             .unwrap();
-        assert_eq!(legacy_sol.input_per_million_usd, "4");
+        assert_eq!(legacy_sol.input_per_million_usd, "5");
         assert_eq!(
             legacy_sol.cache_read_per_million_usd.as_deref(),
-            Some("0.4")
+            Some("0.5")
         );
-        assert_eq!(legacy_sol.cache_write_per_million_usd.as_deref(), Some("5"));
-        assert_eq!(legacy_sol.output_per_million_usd, "20");
+        assert_eq!(
+            legacy_sol.cache_write_per_million_usd.as_deref(),
+            Some("6.25")
+        );
+        assert_eq!(legacy_sol.output_per_million_usd, "30");
         assert_eq!(
             legacy_sol.source_url.as_deref(),
             Some(OFFICIAL_PRICING_SOURCE)
@@ -803,7 +822,7 @@ mod tests {
             .find(|price| price.pricing_id == "gpt-5.6-sol")
             .unwrap();
         assert!(!restored.is_overridden);
-        assert_eq!(restored.input_per_million_usd, "4");
+        assert_eq!(restored.input_per_million_usd, "5");
     }
 
     #[test]
@@ -968,7 +987,7 @@ mod tests {
                     .map_err(AppError::from)
             })
             .unwrap();
-        assert_eq!(before, 6_000_000);
+        assert_eq!(before, 14_500_000);
 
         // 现实数据库可能同时保留同一模型的“未定价”和“已定价”日汇总行；二者
         // 重算后会收敛到同一个 pricing_model_id，必须合并而不是触发主键冲突。

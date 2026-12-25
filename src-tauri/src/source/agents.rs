@@ -403,7 +403,8 @@ impl UsageSource for MultiAgentSource {
         for change in discovery.changes {
             seen.insert(change.source_key.clone());
             let unchanged = previous.get(change.source_key.as_str()).is_some_and(|old| {
-                old.file_size == change.file_size
+                !old.cursor.previously_missing
+                    && old.file_size == change.file_size
                     && old.mtime_ns == change.mtime_ns
                     && old.prefix_hash == change.prefix_hash
                     && old.parser_version == PARSER_VERSION
@@ -413,7 +414,8 @@ impl UsageSource for MultiAgentSource {
             }
         }
         for checkpoint in previous.values().filter(|c| {
-            !seen.contains(&c.source_key)
+            !c.cursor.previously_missing
+                && !seen.contains(&c.source_key)
                 && !plan
                     .source_errors
                     .iter()

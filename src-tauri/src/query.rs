@@ -956,10 +956,23 @@ fn detail_conditions(
     session_alias: &str,
     event_alias: &str,
 ) -> (String, Vec<SqlValue>) {
-    let mut clauses = vec![
-        format!("{event_alias}.occurred_at_ms >= ?"),
-        format!("{event_alias}.occurred_at_ms < ?"),
-    ];
+    detail_time_conditions(
+        filters,
+        range,
+        session_alias,
+        event_alias,
+        &format!("{event_alias}.occurred_at_ms"),
+    )
+}
+
+fn detail_time_conditions(
+    filters: &UsageFilters,
+    range: &ResolvedRange,
+    session_alias: &str,
+    event_alias: &str,
+    timestamp: &str,
+) -> (String, Vec<SqlValue>) {
+    let mut clauses = vec![format!("{timestamp} >= ?"), format!("{timestamp} < ?")];
     let mut values = vec![
         SqlValue::Integer(range.start_ms),
         SqlValue::Integer(range.end_ms),

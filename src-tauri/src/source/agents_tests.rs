@@ -361,7 +361,7 @@ fn antigravity_backfills_native_timing_and_keeps_untimed_output_out_of_tps() {
     let row = session();
     assert_eq!(
         (row.active_ms, row.output_tokens, row.tokens_per_second),
-        (43_000, 100, Some(5.0))
+        (43_000, 100, Some(10.0))
     );
     assert_eq!(
         (
@@ -379,8 +379,10 @@ fn antigravity_backfills_native_timing_and_keeps_untimed_output_out_of_tps() {
         .remove(0);
     assert_eq!(
         (model.output_tokens, model.average_tokens_per_second),
-        (100, Some(5.0))
+        (100, Some(10.0))
     );
+    assert_eq!(model.tps_timing.coverage, Some(0.2));
+    assert_eq!(model.tps_timing.duration_ms, 2000);
     assert_eq!(model.average_first_token_latency_ms, Some(125.0));
 
     // A WAL-only correction, including a genuine zero, replaces the old sample.
@@ -678,6 +680,9 @@ fn zcode_ledger_preserves_usage_timing_parentage_privacy_and_wal_corrections() {
         (430, 620, 100, 50)
     );
     assert_eq!(session.active_ms, 2600);
+    assert_eq!(session.tokens_per_second, Some(200.0));
+    assert_eq!(session.tps_timing.coverage, Some(200.0 / 240.0));
+    assert_eq!(session.tps_timing.sample_count, 1);
     assert_eq!(session.active_method, "lifecycle");
     assert!(!session.active_is_estimate);
     assert_eq!(session.average_first_token_latency_ms, Some(100.0));
@@ -813,6 +818,7 @@ fn zcode_legacy_ledger_has_unknown_timing_and_missing_sources_keep_history() {
     assert_eq!((session.total_tokens, session.active_ms), (240, 0));
     assert_eq!(session.active_method, "unknown");
     assert_eq!(session.tokens_per_second, None);
+    assert_eq!(session.tps_timing.coverage, Some(0.0));
     assert_eq!(session.average_first_token_latency_ms, None);
     let dashboard = query.dashboard(&filters(Some("zcode"))).unwrap();
     assert!(!dashboard.hero.active_timing_available);
@@ -957,6 +963,8 @@ fn agents_keep_separate_workspaces_and_never_persist_content() {
     assert_eq!(oc.total_tokens, 105);
     assert_eq!(oc.reported_cost_microusd, Some(125_000));
     assert_eq!(oc.active_ms, 1000);
+    assert_eq!(oc.tokens_per_second, None);
+    assert_eq!(oc.tps_timing.coverage, Some(0.0));
     assert_eq!(
         query.tools(&filters(Some("opencode"))).unwrap().total_calls,
         1
@@ -1061,6 +1069,118 @@ fn agents_keep_separate_workspaces_and_never_persist_content() {
 }
 
 #[test]
+fn opencode_response_windows_keep_parallel_requests_and_cross_midnight_coverage_aligned() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let midnight = Utc::now()
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .unwrap()
+        .and_utc()
+        .timestamp_millis()
+        - 86_400_000;
+    let time = midnight - 400;
+    fs::create_dir_all(root.join("opencode")).unwrap();
+    let db = opencode_db(&root.join("opencode/opencode.db"), time, false);
+    for (id, end, output) in [
+        ("a", Some(500), 45),
+        ("b", Some(800), 75),
+        ("late", Some(1200), 15),
+        ("unknown", None, 25),
+        ("zero", Some(0), 5),
+    ] {
+        let mut payload = oc_message(time, output);
+        payload["time"]["streamed"] = json!(end.map(|offset| time + offset));
+        db.execute(
+            "INSERT INTO message VALUES (?1,'same-id',?2,?2,?3)",
+            params![id, time, payload.to_string()],
+        )
+        .unwrap();
+    }
+    let (store, _, indexer) = setup(root);
+    assert_eq!(indexer.sync(SyncMode::Initial).unwrap().file_errors, 0);
+    let query = UsageQuery::new(store, chrono_tz::UTC);
+    let session = query.session_detail("opencode:same-id").unwrap().session;
+    assert_eq!(session.active_ms, 1000);
+    assert_eq!(session.output_tokens, 190);
+    assert_eq!(session.tps_timing.sample_count, 2);
+    assert_eq!(session.tps_timing.duration_ms, 1300);
+    assert_eq!(session.tps_timing.coverage, Some(130.0 / 190.0));
+    assert_eq!(session.tokens_per_second, Some(100.0));
+    let model = |start, end| {
+        let mut request = list(Some("opencode"));
+        request.filters.range = RangeSelection {
+            preset: RangePreset::Custom,
+            start_ms: Some(start),
+            end_ms: Some(end),
+            live_end: false,
+        };
+        query.models(&request).unwrap().items.remove(0)
+    };
+    let before = model(midnight - 86_400_000, midnight);
+    assert_eq!(before.average_tokens_per_second, None);
+    assert_eq!(before.tps_timing.total_output, 60);
+    assert_eq!(before.tps_timing.coverage, Some(0.0));
+    let after = model(midnight, midnight + 86_400_000);
+    assert_eq!(after.average_tokens_per_second, Some(100.0));
+    assert_eq!(after.tps_timing.total_output, 130);
+    assert_eq!(after.tps_timing.coverage, Some(1.0));
+    let sliced = model(midnight + 100, midnight + 400);
+    assert_eq!(sliced.tps_timing.sample_count, 1);
+    assert_eq!(sliced.tps_timing.measured_output, 50);
+    assert_eq!(sliced.tps_timing.duration_ms, 500);
+}
+
+#[test]
+fn model_response_survives_midnight_without_an_activity_row_on_the_end_day() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let midnight = Utc::now()
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .unwrap()
+        .and_utc()
+        .timestamp_millis()
+        - 86_400_000;
+    let time = midnight - 400;
+    fs::create_dir_all(root.join("opencode")).unwrap();
+    let db = opencode_db(&root.join("opencode/opencode.db"), time, false);
+    let mut payload = oc_message(time, 45);
+    payload["time"] = json!({"created":time,"streamed":midnight+100});
+    db.execute(
+        "INSERT INTO message VALUES ('only','same-id',?1,?1,?2)",
+        params![time, payload.to_string()],
+    )
+    .unwrap();
+    let (store, _, indexer) = setup(root);
+    assert_eq!(indexer.sync(SyncMode::Initial).unwrap().file_errors, 0);
+    let query = UsageQuery::new(store, chrono_tz::UTC);
+    for end in [midnight + 86_400_000, midnight + 500] {
+        let mut request = list(Some("opencode"));
+        request.filters.range = RangeSelection {
+            preset: RangePreset::Custom,
+            start_ms: Some(midnight),
+            end_ms: Some(end),
+            live_end: false,
+        };
+        let page = query.models(&request).unwrap();
+        assert_eq!(page.total, 1);
+        let row = &page.items[0];
+        assert_eq!(row.average_tokens_per_second, Some(100.0));
+        assert_eq!(row.tps_timing.coverage, Some(1.0));
+        assert_eq!(row.total_tokens, 0);
+        assert_eq!(row.estimated_cost_microusd, None);
+        request.page = 2;
+        let overflow = query.models(&request).unwrap();
+        assert!(overflow.items.is_empty());
+        assert_eq!(overflow.total, 1);
+        request.page = 1;
+        request.search = "no-match".into();
+        assert_eq!(query.models(&request).unwrap().total, 0);
+    }
+}
+
+#[test]
 fn opencode_updates_in_wal_and_v2_messages_replace_legacy_and_survive_retention_reprice() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
@@ -1073,6 +1193,7 @@ fn opencode_updates_in_wal_and_v2_messages_replace_legacy_and_survive_retention_
     )
     .unwrap();
     let mut payload = oc_message(time, 30);
+    payload["time"]["streamed"] = json!(time + 500);
     payload["model"] = json!({"id":"claude-sonnet-4-6","providerID":"anthropic"});
     payload.as_object_mut().unwrap().remove("modelID");
     payload.as_object_mut().unwrap().remove("providerID");
@@ -1139,6 +1260,10 @@ fn opencode_updates_in_wal_and_v2_messages_replace_legacy_and_survive_retention_
     store.reprice_all(chrono_tz::UTC).unwrap();
     let row = query.session_detail("opencode:same-id").unwrap().session;
     assert_eq!(row.estimated_cost_microusd, Some(978));
+    assert_eq!(row.tokens_per_second, Some(80.0));
+    assert_eq!(row.tps_timing.sample_count, 1);
+    assert_eq!(row.tps_timing.measured_output, 40);
+    assert_eq!(row.active_ms, 1000);
     assert_eq!(row.reported_cost_microusd, Some(125_000));
     assert_eq!(
         query
@@ -1404,6 +1529,9 @@ fn dsh_compressed_usage_replaces_stream_samples_and_excludes_fork_history() {
     );
     assert_eq!(parent.average_first_token_latency_ms, Some(100.0));
     assert_eq!(parent.active_ms, 2000);
+    assert_eq!(parent.tokens_per_second, Some(10.0));
+    assert_eq!(parent.tps_timing.duration_ms, 1000);
+    assert_eq!(parent.tps_timing.coverage, Some(1.0));
     let child = query.session_detail("dsh:child").unwrap().session;
     assert_eq!(child.total_tokens, 5);
     assert_eq!(child.parent_session_id.as_deref(), Some("dsh:parent"));
@@ -1922,6 +2050,7 @@ fn workbuddy_variants_merge_native_usage_skip_abnormal_calls_and_keep_missing_ti
     fs::create_dir_all(root.join("opencode")).unwrap();
     let other = opencode_db(&root.join("opencode/opencode.db"), time, false);
     let mut timed = oc_message(time, 100);
+    timed["time"]["streamed"] = json!(time + 500);
     timed["modelID"] = json!("deepseek-v4.1-flash");
     timed["providerID"] = json!("deepseek");
     timed["tokens"]["cache"]["write"] = json!(0);
@@ -1936,7 +2065,7 @@ fn workbuddy_variants_merge_native_usage_skip_abnormal_calls_and_keep_missing_ti
     mixed.filters.model = Some("deepseek-v4.1-flash".into());
     assert_eq!(
         query.models(&mixed).unwrap().items[0].average_tokens_per_second,
-        Some(105.0)
+        Some(210.0)
     );
     let mut file = fs::OpenOptions::new().append(true).open(&copy).unwrap();
     write!(file, "{{\"type\":").unwrap();

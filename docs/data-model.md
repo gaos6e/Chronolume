@@ -17,6 +17,7 @@ v2 分析数据库在 Windows 位于 `%LOCALAPPDATA%\Chronolume\v2\chronolume-v2
 | `activity_segments` | 永久 | 会话级生命周期/估算摘要，不含事件参数 |
 | `session_turn_latencies` | 永久 | 每轮原生首字延迟、模型与时间，不含正文 |
 | `session_daily_usage` | 永久 | 会话/日期/模型中间汇总，支持精准筛选和改价 |
+| `session_daily_responses` | 永久 | 来源、会话、日期和模型的响应计时汇总，独立于活跃时间和价格档位 |
 | `session_daily_tool` | 永久 | 会话/日期/工具类别中间汇总 |
 | `daily_usage_rollups` | 永久 | 工作区/提供方/模型/日聚合 |
 | `daily_tool_rollups` | 永久 | 工具类别/工具名/日聚合 |
@@ -27,7 +28,9 @@ Schema 5 增加独立 agent 维度、父会话关系、缓存写入 Token（含�
 
 `usage_events` 和 `tool_events` 是唯一用于事件分页的表，按本地日边界删除 90 天前记录；删除前先重建永久汇总。`session_model_segments` 与 `activity_segments` 属于会话摘要，只保存模型/时间/计数，不保存消息、工具参数、命令或文件路径。
 
-TPS 使用输出 Token（已包含推理 Token）除以活跃秒数。会话 `tokensPerSecond` 从完整会话摘要计算；模型 `averageTokensPerSecond` 仅使用当前筛选范围内 `session_daily_usage` 中 `active_ms > 0` 的记录，将其总输出 Token 除以总活跃时长，按时长加权。没有计时的记录仍保留在 Token、成本和会话数统计中，但不增加 TPS 的分子；TPS 排序使用相同口径。这些字段在查询时计算，事件明细过期后仍可使用永久汇总。活跃时长包含工具调用等等待，沿用现有生命周期及估算口径；总活跃时长为零时返回 `null`，有时长但无输出时返回 `0`。
+会话 `tokensPerSecond` 和模型 `averageTokensPerSecond` 按同一批请求的 `measuredOutput × 1000 / durationMs` 计算。计时仅接受正输出和正时长。无有效样本时返回 `null`，排序时空值始终排在末尾。会话使用整个会话的摘要，模型按当前筛选范围汇总。详见[响应速度与计时覆盖率](agents.md#响应速度与计时覆盖率)。
+
+会话与模型的 JSON 返回 `tpsTiming`，包含计时输出 `measuredOutput`、覆盖率分母 `totalOutput`、累计响应毫秒 `durationMs`、有效请求数 `sampleCount`、估算请求数 `estimatedCount` 和覆盖率 `coverage`。覆盖率为 0 到 1 的比例，总输出为零时返回 `null`。CSV 在末尾按此顺序追加 `tps_measured_output`、`tps_total_output`、`tps_duration_ms`、`tps_sample_count`、`tps_estimated_count` 和 `tps_coverage`。
 
 Codex 的平均首字延迟（TTFT）读取轮次结束事件中的原生 `time_to_first_token_ms`，以有效轮次的延迟总和除以轮次数计算，不按会话平均值再次取平均。`SessionRow` 和 `ModelRow` 都返回 `averageFirstTokenLatencyMs`（毫秒，缺失为 `null`）及 `firstTokenLatencySampleCount`（无样本为 `0`）。会话列表与详情使用整个会话的有效轮次；模型使用当前日期、工作区、提供方、模型及归档筛选范围内的轮次，同名模型沿用现有合并规则。日期取结束事件日志时间对应的本地日期；模型取该轮首次生效的模型上下文。仅接受 SQLite 整数范围内的非负整数，真实 `0` 计入，缺失或非法值不计入，也不从消息间隔估算；带有效原生计时的完成或中断事件均可计入。
 
@@ -54,6 +57,26 @@ Schema 13 将思考档位归到基础模型，迁移覆盖历史事件、会话�
 
 Schema 14 按 agent 拆分历史工作区，依据会话、每日用量和工具摘要确定每条记录的归属。Codex 沿用原工作区 ID，其他来源在原 ID 前加上 agent 标识。拆分后的工作区继承原别名、忽略状态和显示选择，之后可以分别修改。没有任何会话或摘要可确定来源的旧工作区保留在 Codex 下。迁移使用本地分析库，无需重扫日志。
 
-Schema 15 为 Antigravity 单独保存有原生计时的输出 Token，以及只能计入活跃时长的毫秒数。会话与模型的 TPS 使用相同的计时范围。永久汇总保留这两项数据，支持明细过期后的查询和重新计价。Antigravity 的首字延迟按模型生成记录取样，归入关联模型步骤所在的本地日期。
+旧版 Schema 15 为 Antigravity 单独保存有原生计时的输出 Token，以及只能计入活跃时长的毫秒数。Schema 19 起，这两个旧字段不再参与 TPS 查询。永久汇总保留这两项数据，支持明细过期后的查询和重新计价。Antigravity 的首字延迟按模型生成记录取样，归入关联模型步骤所在的本地日期。
 
 Schema 16 合并新增的平台别名，保留最近的用户价格设置、原生计时输出和排除计时的毫秒数。涉及新增长上下文档位或 DeepSeek Flash Ultra Fast 路由的会话，在下次同步时重新读取仍可访问的来源。只有汇总数据时沿用已存档位，缺少档位时按基础价估算。详见[官方参考价格](pricing.md)。
+
+Schema 17 在 `source_files.codex_usage_json` 中记录 Codex 的请求模式、旧格式计数器和历史保护标记。响应标识经过哈希后用于去重。生命周期计时按来源文件区分，同一会话的多个分段可以独立重放。
+
+Schema 18 将 Antigravity 的 `gemini-4-hydrogen-tiered` 归入 `gemini-4-hydrogen`。同一会话在同一天使用两个名称时，合并用量、费用和计时，同一统计范围内的会话只计一次。迁移保留原始日志和计价档位。
+
+先检查恢复文件的用量覆盖范围，再决定是否替换原有记录。仅有正文的恢复文件不会清空先前的统计。明细过期后，在原文件追加请求或为同一会话创建新分段，都会保留已有分段和日汇总，仅累计新事件。
+
+Schema 19 和解析器 13 将请求时间从活跃时间中分离。`usage_events` 在明细保留期内保存响应结束时间、时长和估算标记。永久日汇总按来源和模型独立累计，重放只替换对应来源的计时。跨日请求的 `output_shift` 将覆盖率分母中的对应输出移到结束日，不移动计费用量。并行请求累加响应耗时，原有活跃区间照常合并。
+
+升级后首次同步会重新读取可访问的相关来源。对内容未变的解析器 12 数据，按原始事件标识、来源、会话、模型、时间和输出核对后补算计时。全部明细已过期的单来源会话，只有原日志的每日分模型输出与历史摘要一致时才补算。无法核对的历史输出保留在用量和覆盖率分母中。无需清空分析库。
+
+## 离线核验与恢复边界
+
+`recovery:` 开头的来源表示已单独核验并导入的历史用量。文件扫描会跳过这些来源，它们仍参与按天汇总、计价和明细保留策略。主动清空分析库会移除这些记录和已过期明细对应的汇总。清空前请保留可还原的完整 SQLite 备份和恢复依据，单靠现存会话文件可能无法重建历史统计。
+
+开发者可以用 [offline_check](../src-tauri/examples/offline_check.rs) 在独立的 SQLite 备份上核验同步结果。备份文件名须以 `.copy.sqlite3` 结尾。工具会迁移副本的表结构。`prices` 按内置价格和用户设置重新计价，`sync` 读取副本配置指向的本机数据源并执行增量同步，`dashboard` 输出全部时间和最近 30 天的概览指标。重复执行时，仍在写入的日志可能产生新用量。
+
+```shell
+cargo run --locked --manifest-path src-tauri/Cargo.toml --example offline_check -- analysis.copy.sqlite3 prices sync dashboard
+```

@@ -211,7 +211,8 @@ fn detail(value: Option<&Value>, field_name: &str, key: &str) -> Option<u64> {
 fn tokens(data: &ProviderData, legacy: Option<&Value>) -> Option<Tokens> {
     let usage = data.usage.as_ref();
     let raw = data.raw_usage.as_ref();
-    let input = field(usage, &["inputTokens"])
+    let normalized_input = field(usage, &["inputTokens"]);
+    let input = normalized_input
         .or_else(|| field(raw, &["prompt_tokens", "input_tokens"]))
         .or_else(|| field(legacy, &["input_tokens"]))?;
     let output = field(usage, &["outputTokens"])
@@ -229,26 +230,55 @@ fn tokens(data: &ProviderData, legacy: Option<&Value>) -> Option<Tokens> {
             )
         })
         .or_else(|| detail(raw, "prompt_tokens_details", "cached_tokens"))
+        .or_else(|| detail(raw, "input_tokens_details", "cached_tokens"))
         .or_else(|| field(legacy, &["cache_read_input_tokens"]))
         .unwrap_or(0);
     let write = field(
         raw,
         &["prompt_cache_write_tokens", "cache_creation_input_tokens"],
     )
+    .or_else(|| detail(raw, "input_tokens_details", "cache_write_tokens"))
+    .or_else(|| detail(usage, "inputTokensDetails", "cache_write_tokens"))
     .or_else(|| field(legacy, &["cache_creation_input_tokens"]))
     .unwrap_or(0);
+    let write_1h = raw
+        .and_then(|v| v.get("input_tokens_details"))
+        .and_then(|v| detail(Some(v), "cache_write_tokens_details", "ttl_1h_tokens"))
+        .or_else(|| detail(raw, "cache_creation", "ephemeral_1h_input_tokens"))
+        .or_else(|| detail(legacy, "cache_creation", "ephemeral_1h_input_tokens"))
+        .unwrap_or(0);
     let reasoning = detail(usage, "outputTokensDetails", "reasoning_tokens")
         .or_else(|| detail(raw, "completion_tokens_details", "reasoning_tokens"))
+        .or_else(|| detail(raw, "output_tokens_details", "reasoning_tokens"))
         .or_else(|| field(raw, &["completion_thinking_tokens"]))
         .unwrap_or(0);
-    if cached.saturating_add(write) > input || reasoning > output {
+    // Raw Anthropic input excludes the two cache buckets. WorkBuddy's
+    // normalized input and OpenAI's Responses input already include both.
+    let raw_messages = normalized_input.is_none()
+        && field(raw, &["prompt_tokens"]).is_none()
+        && field(raw, &["input_tokens"]).is_some()
+        && field(
+            raw,
+            &["cache_read_input_tokens", "cache_creation_input_tokens"],
+        )
+        .is_some();
+    if reasoning > output || write_1h > write {
         return None;
     }
+    let fresh = if raw_messages {
+        input
+            .checked_add(cached)?
+            .checked_add(write)
+            .filter(|n| *n <= i64::MAX as u64)?;
+        input
+    } else {
+        input.checked_sub(cached)?.checked_sub(write)?
+    };
     Some(Tokens {
-        fresh: input - cached - write,
+        fresh,
         cached,
         write,
-        write_1h: 0,
+        write_1h,
         output,
         reasoning,
     })
@@ -360,6 +390,7 @@ pub(super) fn stream(
                             tokens: None,
                             reported_cost: None,
                             tools: BTreeMap::from([(call.clone(), name)]),
+                            response: None,
                             interval: None,
                         });
                     }
@@ -391,6 +422,7 @@ pub(super) fn stream(
                     tokens: Some(tokens),
                     reported_cost: None,
                     tools: BTreeMap::new(),
+                    response: None,
                     interval: None,
                 };
                 requests
@@ -411,4 +443,42 @@ pub(super) fn stream(
         }
     }
     snapshot.emit(change, sink, cancel)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn splits_responses_and_anthropic_cache_without_counting_normalized_input_twice() {
+        let mut data = ProviderData {
+            raw_usage: Some(
+                json!({"input_tokens":100,"input_tokens_details":{"cached_tokens":30,
+                "cache_write_tokens":20,"cache_write_tokens_details":{"ttl_1h_tokens":5}},
+                "output_tokens":15,"output_tokens_details":{"reasoning_tokens":10}}),
+            ),
+            ..Default::default()
+        };
+        let t = tokens(&data, None).unwrap();
+        assert_eq!(
+            (
+                t.fresh,
+                t.cached,
+                t.write,
+                t.write_1h,
+                t.output,
+                t.reasoning
+            ),
+            (50, 30, 20, 5, 15, 10)
+        );
+        data.raw_usage = Some(json!({"input_tokens":50,"cache_read_input_tokens":30,
+            "cache_creation_input_tokens":20,"cache_creation":{"ephemeral_1h_input_tokens":5},"output_tokens":15}));
+        let t = tokens(&data, None).unwrap();
+        assert_eq!((t.fresh, t.cached, t.write, t.write_1h), (50, 30, 20, 5));
+        data.usage = Some(json!({"inputTokens":100,"outputTokens":15}));
+        assert_eq!(tokens(&data, None).unwrap().fresh, 50);
+        data.usage = Some(json!({"inputTokens":20,"outputTokens":15}));
+        assert!(tokens(&data, None).is_none());
+    }
 }

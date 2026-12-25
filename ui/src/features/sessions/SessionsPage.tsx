@@ -4,17 +4,18 @@ import { Archive, ChevronRight, Clock3, GitBranch } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { getSessionDetail, getSessions, getUsageEvents } from '../../api';
 import { AgentBadge } from '../../components/AgentBadge';
+import { TpsValue } from '../../components/TpsValue';
 import { PageControls } from '../../components/PageControls';
 import { QueryStatus } from '../../components/QueryStatus';
 import { Dialog } from '../../components/Dialog';
 import { useListState } from '../../lib/useListState';
-import { formatCost, formatDuration, formatLatency, formatTokens, formatTps } from '../../lib/format';
+import { formatCost, formatDuration, formatLatency, formatTokens } from '../../lib/format';
 import { modelVendorLabel } from '../../lib/modelVendors';
 import type { UsageFilters } from '../../types';
 
 export function SessionsPage({ filters }: { filters: UsageFilters }) {
   const { t } = useTranslation();
-  const tpsDescription = `${t('TPS = 输出 Token（含推理）÷ 活跃秒数；活跃时长包含工具调用等等待。')} ${t('已扣除可识别的用户答复等待。')} ${t('进行中轮次按最新日志估算活跃时长，结束后更新为正式计时。')}`;
+  const tpsDescription = `${t('TPS = 已计时的输出 Token（含推理）÷ 对应请求的累计响应秒数，按时长加权。包含首字等待，排除可识别的工具执行和用户等待。')} ${t('覆盖率按已计时输出占全部输出的比例计算。')} ${t('会话显示整个会话的统计。')}`;
   const latencyDescription = t('平均首字延迟取原生计时样本的算术平均值。Antigravity 按模型生成请求取样。');
   const latencyTitle = (count: number) => `${latencyDescription} ${t('有效样本：{{count}}', { count })} ${t('会话显示整个会话的统计。')}`;
   const list = useListState(filters, 'recent');
@@ -73,7 +74,7 @@ export function SessionsPage({ filters }: { filters: UsageFilters }) {
               <td title={session.totalTokens.toLocaleString()}><strong>{formatTokens(session.totalTokens)}</strong><small>{t('输入')} {formatTokens(session.freshInputTokens)} · {t('缓存')} {formatTokens(session.cachedInputTokens)} · {(session.cacheWriteTokens ?? 0) > 0 && <>{t('缓存写入')} {formatTokens(session.cacheWriteTokens ?? 0)} · </>}{t('输出')} {formatTokens(session.outputTokens)} · {t('推理')} {formatTokens(session.reasoningTokens)}</small></td>
               <td>{formatCost(session.estimatedCostMicrousd)}{session.reportedCostMicrousd != null && <small title={t('日志报告成本来自 agent，不等同于官方账单；与估算成本分开显示。')}>{t('日志报告')} {formatCost(session.reportedCostMicrousd)}</small>}{session.unpricedEventCount > 0 && <small className="warning-copy">{t('部分未定价')}</small>}</td>
               <td className="session-duration"><strong>{session.activeMethod === 'unknown' ? '—' : formatDuration(session.activeMs)}</strong><small title={session.activeMethod}>{session.activeMethod === 'unknown' ? t('缺少计时') : session.activeIsEstimate ? t('估算') : t('生命周期')}</small></td>
-              <td className="tps-value" title={tpsDescription}><strong>{formatTps(session.tokensPerSecond)}</strong>{session.tokensPerSecond != null && session.activeIsEstimate && <small>{t('估算')}</small>}</td>
+              <td className="tps-value"><TpsValue value={session.tokensPerSecond} timing={session.tpsTiming} description={tpsDescription} /></td>
               <td className="tps-value" title={latencyTitle(session.firstTokenLatencySampleCount)}>{formatLatency(session.averageFirstTokenLatencyMs)}</td>
               <td><span className={`integrity ${session.integrityStatus}`}>{t(session.integrityStatus)}</span></td>
               <td><button type="button" className="icon-button" aria-label={t('查看会话详情')} onClick={() => { setEventPage(0); setEventDataOpen(false); setSelectedId(session.id); }}><ChevronRight /></button></td>
@@ -94,7 +95,7 @@ export function SessionsPage({ filters }: { filters: UsageFilters }) {
             <p>{t('仅显示结构化统计；不读取或显示对话正文。')}</p>
             <div className="detail-metrics">
               <div><span>Token</span><strong>{formatTokens(detail.data.session.totalTokens)}</strong></div>
-              <div title={tpsDescription}><span>{t('TPS')}{detail.data.session.tokensPerSecond != null && detail.data.session.activeIsEstimate ? ` · ${t('估算')}` : ''}</span><strong>{formatTps(detail.data.session.tokensPerSecond)}</strong></div>
+              <div><span>{t('TPS')}</span><TpsValue value={detail.data.session.tokensPerSecond} timing={detail.data.session.tpsTiming} description={tpsDescription} /></div>
               <div title={latencyTitle(detail.data.session.firstTokenLatencySampleCount)}><span>{t('平均首字延迟')}</span><strong>{formatLatency(detail.data.session.averageFirstTokenLatencyMs)}</strong></div>
               <div><span>{t('使用模型')}</span><strong>{detail.data.modelSegments.length}</strong></div>
               <div><span>{t('工具类别')}</span><strong>{detail.data.tools.length}</strong></div>

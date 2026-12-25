@@ -8,7 +8,7 @@ Chronolume 将 Codex、Claude Code、OpenCode、DeepSeek Harness、WorkBuddy、Z
 | --- | --- | --- |
 | Codex | `~/.codex` | 尊重 `CODEX_HOME`；沿用 `sessions`、`archived_sessions`、`state_5.sqlite` 和 `logs_2.sqlite` |
 | Claude Code | `~/.claude` | 尊重 `CLAUDE_CONFIG_DIR`；读取 `projects/**/*.jsonl`，包括旧版平铺及嵌套 `subagents/agent-*.jsonl`；跳过编排 journal 和 orphaned 文件 |
-| OpenCode | `~/.local/share/opencode` | 尊重 `OPENCODE_DATA_DIR`、`XDG_DATA_HOME` 和 `OPENCODE_DB`；读取 `opencode.db`、`opencode-<channel>.db`，兼容 `session`/`session_v2` 元数据、`message/part` 与 `session_message` 表及旧 `storage/session`、`storage/message`、`storage/part` JSON |
+| OpenCode | `~/.local/share/opencode` | 尊重 `OPENCODE_DATA_DIR`、`XDG_DATA_HOME` 和 `OPENCODE_DB`；读取 `opencode.db`、`opencode-<channel>.db`，兼容 `session`/`session_v2` 元数据、`message/part` 与 `session_message`、`session_part` 表及旧 `storage/session`、`storage/message`、`storage/part` JSON |
 | DeepSeek Harness | `~/.dsh` | 尊重 `DSH_HOME`；读取 `sessions/<project>/<id>/session[.vN].jsonl[.zstd]`，支持 v0–v4 原始或 Zstandard 压缩日志，同一会话只读取最高规范代号文件 |
 | WorkBuddy / WorkBuddy AI / CodeBuddy Code CLI | `~/.workbuddy`、`~/.workbuddy-ai`、`~/.codebuddy` | 同一个 agent；读取 `projects/**/*.jsonl`。桌面版只读 `workbuddy.db` 补充元数据。CLI 尊重 `CODEBUDDY_CONFIG_DIR`，三个原生目录可单独配置 |
 | Google Antigravity | `~/.gemini/antigravity`、`~/.gemini/antigravity-cli`、`~/.gemini/antigravity-ide` | 分别发现桌面版、CLI 和 IDE 的会话日志，三个目录可单独指定 |
@@ -20,13 +20,33 @@ Windows 的 `~` 是本机用户主目录，OpenCode 同样使用 `.local/share/o
 
 ## 会话与统计口径
 
+Codex 同时支持 `.jsonl` 和 `.jsonl.zst`。两者并存时优先读取普通文件。压缩文件发生变化时重新解压读取。新版日志按 `token_usage_record` 的线程和响应标识去重。旧版日志优先采用 `last_token_usage`，累计值和本次用量同时重复时跳过重复通知。分支复制的父会话历史不重复计入。
+
+OpenCode 合并分表与内嵌工具记录时按调用标识去重。WorkBuddy 分别处理已包含缓存的标准输入和 Anthropic 原始输入。Z Code 优先用供应商报告的总量判断输入是否包含缓存，其次参考计算总量。
+
 - 工作区由 agent 和规范化路径共同标识。同一 agent 在同一路径的会话归入一个工作区，名称使用「agent 显示名-目录名或别名」，例如 `Codex-Gaos`。新 agent 会话分别使用 `claude:`、`opencode:`、`dsh:`、`workbuddy:`、`zcode:`、`antigravity:` 命名空间，已有 Codex ID 保持不变。
 - Claude Code 子 agent 单独列为子会话，用量和会话数独立计入，详情可导航到主会话；OpenCode 的原生父会话关系也会保留。源主会话已被清理时，关联可能无法打开。
 - Claude 的流式重复记录按消息 ID 与请求 ID 合并，各类 Token 保留已报告的最大值，工具按调用 ID 去重。OpenCode 同时读取数据库和旧文件，同一消息优先使用数据库内容，兼容新表替代旧表；fork 中早于子会话创建时间的复制记录不再计费。
 - DeepSeek Harness 按 turn/step/request attempt 合并用量；后续样本替换同请求的先前值（包括向下修正），重试独立计入。仅统计原生 `tool/call`，流式工具片段不重复计数。v0–v1 的 `seedLength` 与 v2–v4 的带 `inherited` 标记边界排除复制的父历史，普通恢复标记保留历史用量。
 - 输入总量 = 新增输入 + 缓存读取 + 缓存写入；输出包含可识别的推理 Token，推理是输出的子项，不重复加入总量。缓存命中率按缓存读取量除以对应输入总量计算。2.3.1 已导入且缺少缓存明细的旧代理摘要继续计入 Token 总量，并排除在缓存命中率之外。
 - 并行会话的活跃时长累加，表示累计 agent 工作量。Codex 沿用生命周期与等待扣除规则；OpenCode 使用已完成消息的原生起止时间，同一会话内重叠区间只计一次；DeepSeek Harness 使用 step 起止时间并保留工具执行时间，原生 turn 与首个流式 token 时间用于首字延迟；没有原生区间时沿用可配置空闲间隔估算并明确标记。Claude Code 的消息间隔估算不能准确识别全部用户等待，不等同于人工投入时间。
-- 首字延迟只用原生计时，无数据返回空值；不会从消息时间差补造首字延迟。没有活跃计时则 TPS 为空。
+- 首字延迟只用原生计时，无数据返回空值；不会从消息时间差补造首字延迟。活跃时长与请求计时分别统计。
+
+## 响应速度与计时覆盖率
+
+平均 TPS 衡量模型从收到请求到完成响应的输出速度，包含首字等待。计算时将有计时的输出 Token 相加，再除以同一批请求的累计响应秒数。推理 Token 已包含在输出中。并行请求各自计时。工具运行和用户答复等待仍按原有规则计入或扣除活跃时间。
+
+| 来源 | 响应时间的依据 |
+| --- | --- |
+| Codex | 从轮次开始、用户输入、工具返回或同轮前一次用量边界，估算到助手消息或工具调用发出时的耗时。缺少结束事件时使用该次用量通知的时间。工具返回后再开始下一次计时。 |
+| Antigravity | 同一步骤的 `created_at` 到 `finished_generating_at`。只有 `completed_at` 时仅用于活跃时间。 |
+| OpenCode | `time.created` 到 `time.streamed`。缺少流式结束时间时保留用量，`time.completed` 继续用于活跃时间。 |
+| Z Code | 仅统计 `completed` 请求，从 `started_at` 到 `completed_at`。结束时间缺失时使用原生 `duration_ms`。 |
+| DeepSeek Harness | 每次尝试从 `step/start` 或 `llm/retry-started` 计到 `assistant/message`。`step/end` 继续用于活跃时间。 |
+
+覆盖率表示已计时输出占统计范围内全部输出的比例。例如，模型总共输出 1,000 个 Token，其中 200 个有可靠计时，累计响应 4 秒，页面显示 50.0 token/s，覆盖率为 20%。没有匹配到有效计时的输出时，TPS 显示 `—`。有输出时显示 0% 覆盖率，零输出时覆盖率留空。Claude Code 和 WorkBuddy 目前缺少可匹配的请求计时，不使用消息间隔估算响应速度。
+
+会话列表和详情展示整个会话的结果。模型页按当前筛选范围汇总，跨日响应统一按结束日期统计。若结束当天只有响应计时，模型页仍展示 TPS，原本记在前一天的 Token 和费用不会重复计入。最近 24 小时和明细保留期内的非整日自定义范围按结束时间筛选 TPS，其他范围使用日汇总。费用、Token 和活跃时间仍沿用原有归属规则。
 
 ## 成本与价格
 
@@ -95,10 +115,10 @@ Token 以 `model_usage` 为唯一来源，每个原生请求 ID 计入一次，�
 
 同一数据根目录下的 `conversations/<会话 ID>.db` 提供原生计时。Chronolume 将模型步骤的 `created_at` 到 `finished_generating_at` 计为生成区间，缺少生成结束时间时使用 `completed_at`。关联工具使用自己的 `started_at` 和 `completed_at`。同一会话内重叠的时间只计算一次。
 
-TPS 使用有原生生成区间的输出 Token，除以这些步骤及关联工具的活跃秒数。等待用户回答 `ask_question` 的时间从 TPS 分母中扣除。生成问题的耗时和等待期间并行执行的工作仍计入一次。会话活跃时长保留完整的工具执行区间。
+TPS 只使用有原生生成结束时间的模型步骤。关联工具的执行时间和等待用户回答 `ask_question` 的时间不计入响应耗时。会话活跃时长仍保留完整的工具执行区间。
 
 首字延迟取生成记录的 `time_to_first_token`，每次生成计一个样本。同步时会自动补算可读取的历史计时。缺少相应数据的指标显示为 `—`，Token 和成本仍按会话日志统计。
 
 2026-11-21 在 Windows 桌面版日志上逐会话独立复算，共 8 个会话、74 个带用量的模型步骤、6,016,622 Token、66 次工具调用。再次同步处理 0 个会话，16 份日志、摘要库及其辅助文件的 SHA-256 均保持一致。CLI 与 IDE 目录通过合成样本验证，macOS 尚未进行真机验收。
 
-另用 Windows 桌面版的 29 个会话快照逐会话复核计时。其中 24 个有活跃时长，共有 290 个有效首字延迟样本。活跃时长、TPS 和首字延迟均与独立复算一致。第二次同步处理了 0 个会话，快照中 110 份源文件的 SHA-256 均保持一致。
+旧版活跃时间口径曾用 Windows 桌面版的 29 个会话快照逐会话复核计时。其中 24 个有活跃时长，共有 290 个有效首字延迟样本。活跃时长、TPS 和首字延迟均与独立复算一致。第二次同步处理了 0 个会话，快照中 110 份源文件的 SHA-256 均保持一致。

@@ -1,6 +1,6 @@
 [package]
 name = "chronolume"
-version = "2.4.1"
+version = "2.4.4"
 description = "Private, offline-first insights into Codex, Claude Code, OpenCode, DeepSeek Harness, WorkBuddy, Z Code, and Google Antigravity activity, usage, and cost"
 authors = ["gaos6e"]
 license = "MIT"

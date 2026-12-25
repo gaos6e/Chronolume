@@ -147,6 +147,7 @@ pub(super) fn stream(
             tokens,
             tools,
             reported_cost: cost(entry.cost.as_ref()),
+            response: None,
             interval: None,
         });
         offset += bytes as u64;

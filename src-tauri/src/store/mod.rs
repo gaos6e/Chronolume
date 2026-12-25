@@ -79,10 +79,27 @@ const MIGRATIONS: &[(i64, &str)] = &[
         16,
         concat!(
             include_str!("../../migrations/0016_collect_alias_timing.sql"),
+            include_str!("../../migrations/collect_alias_timing.sql"),
             include_str!("../../migrations/merge_model_usage.sql"),
             include_str!("../../migrations/0013_reasoning_effort.sql"),
+            include_str!("../../migrations/restore_alias_timing.sql"),
             include_str!("../../migrations/0016_catalog_aliases.sql")
         ),
+    ),
+    (17, include_str!("../../migrations/0017_request_cursor.sql")),
+    (
+        18,
+        concat!(
+            include_str!("../../migrations/collect_alias_timing.sql"),
+            include_str!("../../migrations/merge_model_usage.sql"),
+            include_str!("../../migrations/0013_reasoning_effort.sql"),
+            include_str!("../../migrations/restore_alias_timing.sql"),
+            include_str!("../../migrations/0018_hydrogen_alias.sql")
+        ),
+    ),
+    (
+        19,
+        include_str!("../../migrations/0019_response_timing.sql"),
     ),
 ];
 
@@ -366,7 +383,7 @@ mod tests {
             }
             drop(connection);
             let store = UsageStore::open(&path).unwrap();
-            assert_eq!(store.schema_version().unwrap(), 16);
+            assert_eq!(store.schema_version().unwrap(), 19);
             assert_eq!(store.app_setting("builtin-pricing-revision").unwrap(), None);
             store.with_reader(|connection| {
                 let summary:(i64,i64,i64,i64)=connection.query_row("SELECT total_tokens,active_ms,priced_cost_microusd,session_count FROM daily_usage_rollups WHERE model_raw='deepseek-v4.1-flash'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
@@ -435,7 +452,7 @@ mod tests {
         }
         drop(connection);
         let store = UsageStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 16);
+        assert_eq!(store.schema_version().unwrap(), 19);
         store.with_reader(|connection| {
             assert_eq!(connection.query_row("SELECT primary_model_raw FROM sessions WHERE id='mixed'",[],|r|r.get::<_,String>(0))?,"gpt-6.1-sol");
             let daily:(i64,i64,i64,i64,i64)=connection.query_row("SELECT total_tokens,active_ms,priced_cost_microusd,cache_write_tokens,reported_cost_microusd FROM session_daily_usage WHERE session_id='mixed' AND model_raw='gpt-6.1-sol'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
@@ -470,7 +487,7 @@ mod tests {
     fn creates_required_schema_and_passes_integrity_check() {
         let store = UsageStore::open_in_memory().expect("open test database");
 
-        assert_eq!(store.schema_version().expect("schema version"), 16);
+        assert_eq!(store.schema_version().expect("schema version"), 19);
         assert!(store.integrity_check().expect("integrity check"));
 
         let required = [
@@ -656,6 +673,72 @@ mod tests {
     }
 
     #[test]
+    fn v18_merges_hydrogen_in_one_retained_session_without_replaying_sources() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("hydrogen.sqlite3");
+        let db = database_at_version(&path, 17);
+        db.execute_batch(
+            "INSERT INTO workspaces(id,normalized_path,display_name,created_at_ms,updated_at_ms)
+                 VALUES ('w','C:/demo','demo',0,0);
+             INSERT INTO sessions(id,workspace_id,synthetic_title,parser_version,updated_at_ms)
+                 VALUES ('antigravity:s','w','Test',1,0);
+             INSERT INTO source_files(source_key,relative_path,source_kind,session_id,parser_version,current_model_raw)
+                 VALUES ('a','a','session','antigravity:s',11,'gemini-4-hydrogen-tiered');
+             INSERT INTO session_daily_usage(session_id,local_date,timezone_id,day_start_utc_ms,
+                 day_end_utc_ms,workspace_id,model_provider,model_raw,pricing_model_id,archived,
+                 active_ms,output_tokens,total_tokens,timed_output_tokens,tps_excluded_ms,
+                 priced_cost_microusd,priced_event_count)
+                 VALUES ('antigravity:s','2026-12-10','UTC',0,1,'w','google','gemini-4-hydrogen',
+                         'gemini-4-hydrogen',1,400,13,13,11,7,98,1),
+                        ('antigravity:s','2026-12-10','UTC',0,1,'w','google','gemini-4-hydrogen-tiered',
+                         'gemini-4-hydrogen-tiered',1,500,17,17,15,5,128,2);
+             INSERT INTO daily_usage_rollups(agent,local_date,timezone_id,day_start_utc_ms,day_end_utc_ms,
+                 workspace_id,model_provider,model_raw,pricing_model_id,archived,session_count,total_tokens,priced_cost_microusd)
+                 SELECT agent,local_date,timezone_id,0,1,workspace_id,model_provider,model_raw,pricing_model_id,
+                        archived,1,total_tokens,priced_cost_microusd FROM session_daily_usage;
+             INSERT INTO model_prices(pricing_id,provider,display_name,input_per_million_usd,
+                 output_per_million_usd,cache_read_per_million_usd,default_input_per_million_usd,
+                 default_output_per_million_usd,default_cache_read_per_million_usd,
+                 is_builtin,is_overridden,is_deleted,revision,created_at_ms,updated_at_ms)
+                 VALUES ('gemini-4-hydrogen','google','gemini-4-hydrogen','1.5','7.5','0.075','1.5','7.5','0.075',1,0,0,1,0,2),
+                        ('gemini-4-hydrogen-tiered','google','Custom Hydrogen','2','8','0.1','1.5','7.5','0.075',1,1,0,1,0,1);",
+        ).unwrap();
+        drop(db);
+        for _ in 0..2 {
+            let store = UsageStore::open(&path).unwrap();
+            store.seed_builtin_prices().unwrap();
+            store.with_reader(|db| {
+                let matches: i64 = db.query_row(
+                    "SELECT COUNT(*) FROM session_daily_usage AS d
+                     JOIN daily_usage_rollups AS r USING (agent, local_date, model_raw, pricing_model_id, archived)
+                     JOIN source_files AS f USING (session_id)
+                     WHERE d.archived = 1 AND d.model_raw = 'gemini-4-hydrogen'
+                       AND d.pricing_model_id = d.model_raw AND f.current_model_raw = d.model_raw
+                       AND f.parser_version = 11 AND d.total_tokens = 30 AND d.priced_event_count = 3
+                       AND d.priced_cost_microusd = 226 AND d.active_ms = 900
+                       AND d.timed_output_tokens = 26 AND d.tps_excluded_ms = 12
+                       AND r.total_tokens = 30 AND r.priced_cost_microusd = 226 AND r.session_count = 1",
+                    [], |r| r.get(0),
+                )?;
+                assert_eq!(matches, 1);
+                Ok(())
+            }).unwrap();
+            let prices = store.model_prices(true).unwrap();
+            assert!(
+                !prices
+                    .iter()
+                    .any(|p| p.pricing_id.starts_with("gemini-4-hydrogen-tiered"))
+            );
+            let price = prices
+                .iter()
+                .find(|p| p.pricing_id == "gemini-4-hydrogen")
+                .unwrap();
+            assert!(price.is_overridden);
+            assert_eq!(price.display_name, "Custom Hydrogen");
+        }
+    }
+
+    #[test]
     fn splits_v13_workspace_history_and_preferences_by_agent() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("v13.sqlite3");
@@ -740,7 +823,7 @@ mod tests {
         }
         drop(connection);
         let store = UsageStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 16);
+        assert_eq!(store.schema_version().unwrap(), 19);
         store.with_reader(|connection| {
             for agent in ["codex","claude","opencode"] {
                 let session:(i64,i64,i64) = connection.query_row("SELECT total_tokens,cache_write_tokens,reported_cost_microusd FROM sessions WHERE agent=?1",[agent],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?)))?;
@@ -848,7 +931,7 @@ mod tests {
         connection.execute_batch("INSERT INTO source_files (source_key, relative_path, source_kind, file_size, mtime_ns, prefix_hash, parser_version, safe_offset, complete_line_offset, open_task_turn_id, open_task_started_at_ms) VALUES ('jsonl:existing', 'sessions/existing.jsonl', 'session', 1000, 1, 'hash', 10, 123, 123, 'existing-turn', 1000);").unwrap();
         drop(connection);
         let store = UsageStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 16);
+        assert_eq!(store.schema_version().unwrap(), 19);
         let checkpoint = store.source_checkpoints().unwrap().remove(0);
         assert_eq!(checkpoint.cursor.safe_offset, 123);
         assert_eq!(checkpoint.parser_version, 10);
@@ -876,7 +959,7 @@ mod tests {
         connection.execute_batch("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at_ms INTEGER NOT NULL) STRICT; INSERT INTO schema_migrations VALUES (2, 'migration_0002', 0); INSERT INTO source_files (source_key, relative_path, source_kind, file_size, mtime_ns, prefix_hash, parser_version, safe_offset, complete_line_offset, open_task_turn_id, open_task_started_at_ms, contains_embedded_history) VALUES ('jsonl:existing', 'sessions/existing.jsonl', 'session', 1000, 1, 'hash', 8, 123, 123, 'existing-turn', 1000, 1);").unwrap();
         drop(connection);
         let store = UsageStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 16);
+        assert_eq!(store.schema_version().unwrap(), 19);
         let checkpoint = store.source_checkpoints().unwrap().remove(0);
         assert_eq!(checkpoint.cursor.safe_offset, 123);
         assert_eq!(
@@ -917,7 +1000,7 @@ mod tests {
         drop(connection);
 
         let store = UsageStore::open(&path).expect("migrate store");
-        assert_eq!(store.schema_version().expect("schema version"), 16);
+        assert_eq!(store.schema_version().expect("schema version"), 19);
         store
             .with_reader(|connection| {
                 let column_exists: i64 = connection.query_row(

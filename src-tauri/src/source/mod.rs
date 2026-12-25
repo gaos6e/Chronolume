@@ -25,8 +25,8 @@ use walkdir::WalkDir;
 use crate::activity::{OperationKind, ToolCategory};
 use crate::error::{AppError, AppResult};
 
-// Replay accessible logs to backfill native per-turn first-token latency.
-pub const PARSER_VERSION: i64 = 11;
+// Re-read available logs once for request-level response timing.
+pub const PARSER_VERSION: i64 = 13;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -69,6 +69,7 @@ pub struct SourceCapabilities {
 
 #[derive(Debug, Clone, Default)]
 pub struct SourceCursor {
+    pub previously_missing: bool,
     pub safe_offset: u64,
     pub complete_line_offset: u64,
     pub current_model_raw: Option<String>,
@@ -87,6 +88,24 @@ pub struct SourceCursor {
     pub contains_embedded_history: bool,
     pub user_wait_timing: user_wait::UserWaitTiming,
     pub first_token_context: FirstTokenContext,
+    pub codex_usage: CodexUsageCursor,
+}
+
+/// Persist counters, timing boundaries and a digest, never raw response IDs or prompt content.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CodexUsageCursor {
+    native: bool,
+    response_start_ms: Option<i64>,
+    response_end_ms: Option<i64>,
+    awaiting_tool: bool,
+    // A tool result can arrive before the previous response's usage report.
+    pending_tool_response: Option<(i64, i64)>,
+    last_response_hash: Option<String>,
+    // A text-only replacement cannot supersede the original accounting.
+    pub(crate) protected_history: bool,
+    cumulative_write: u64,
+    last_report: Option<[u64; 5]>,
 }
 
 /// The first model context of a turn, retained across appends and restarts.
@@ -219,7 +238,25 @@ pub struct ModelChanged {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResponseTiming {
+    pub end_ms: i64,
+    pub duration_ms: i64,
+    pub estimated: bool,
+}
+
+impl ResponseTiming {
+    fn new(start: i64, end: i64, estimated: bool) -> Option<Self> {
+        (start >= 0 && end > start).then(|| Self {
+            end_ms: end,
+            duration_ms: end - start,
+            estimated,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageEvent {
+    pub response: Option<ResponseTiming>,
     pub timed_output_tokens: Option<u64>,
     pub cache_write_tokens: u64,
     pub cache_write_1h_tokens: u64,
@@ -315,6 +352,16 @@ impl FsCodexSource {
             SourceKind::ArchivedSession,
             &mut files,
         )?;
+        // During compression / archival both paths can briefly exist.
+        // Keep a single logical source and prefer a still-writable plaintext copy.
+        files.sort_by_key(|file| {
+            (
+                is_zstd(&file.path),
+                file.kind == SourceKind::ArchivedSession,
+            )
+        });
+        let mut seen = HashSet::new();
+        files.retain(|file| seen.insert(file.source_key.clone()));
         Ok(files)
     }
 
@@ -350,20 +397,26 @@ impl FsCodexSource {
         }
         for entry in WalkDir::new(directory).follow_links(false).into_iter() {
             let entry = entry.map_err(|_| AppError::filesystem())?;
+            let logical_path = if is_zstd(entry.path()) {
+                entry.path().with_extension("")
+            } else {
+                entry.path().to_path_buf()
+            };
             if !entry.file_type().is_file()
-                || entry.path().extension().and_then(|value| value.to_str()) != Some("jsonl")
+                || logical_path.extension().and_then(|value| value.to_str()) != Some("jsonl")
             {
                 continue;
             }
-            let metadata = entry.metadata().map_err(|_| AppError::filesystem())?;
+            // Windows directory enumeration may expose a stale size while the
+            // Codex writer still has an open handle. Query the file directly.
+            let metadata = entry.path().metadata()?;
             let relative_path = normalize_relative_path(
                 entry
                     .path()
                     .strip_prefix(&self.root)
                     .map_err(|_| AppError::filesystem())?,
             );
-            let stem = entry
-                .path()
+            let stem = logical_path
                 .file_stem()
                 .and_then(|value| value.to_str())
                 .unwrap_or(&relative_path)
@@ -468,7 +521,7 @@ impl CodexSource for FsCodexSource {
         }
 
         for checkpoint in checkpoints {
-            if !seen.contains(&checkpoint.source_key) {
+            if !checkpoint.cursor.previously_missing && !seen.contains(&checkpoint.source_key) {
                 changes.push(SourceChange {
                     source_key: checkpoint.source_key.clone(),
                     relative_path: checkpoint.relative_path.clone(),
@@ -594,22 +647,27 @@ fn plan_existing(
     let unchanged_content = discovered.file_size == checkpoint.file_size
         && discovered.mtime_ns == checkpoint.mtime_ns
         && checkpoint.cursor.safe_offset >= discovered.file_size;
-    let parser_upgrade_requires_replay = checkpoint.parser_version != PARSER_VERSION;
-    if unchanged_content && !parser_upgrade_requires_replay {
-        return Ok(
-            (moved || checkpoint.parser_version != PARSER_VERSION).then(|| {
-                discovered.as_change(
-                    ChangeAction::MetadataOnly,
-                    checkpoint.cursor.clone(),
-                    checkpoint.prefix_hash.clone(),
-                    checkpoint.session_id.clone(),
-                )
-            }),
-        );
+    let must_replay = checkpoint.parser_version != PARSER_VERSION
+        || checkpoint.cursor.previously_missing
+        || is_zstd(&discovered.path) != checkpoint.relative_path.ends_with(".jsonl.zst");
+    if unchanged_content && !must_replay {
+        return Ok(moved.then(|| {
+            discovered.as_change(
+                ChangeAction::MetadataOnly,
+                checkpoint.cursor.clone(),
+                checkpoint.prefix_hash.clone(),
+                checkpoint.session_id.clone(),
+            )
+        }));
     }
 
     let current_prefix = prefix_hash(&discovered.path)?;
-    let requires_replay = parser_upgrade_requires_replay
+    let requires_replay = must_replay
+        || is_zstd(&discovered.path)
+        || checkpoint.relative_path.ends_with(".jsonl.zst")
+        || (discovered.file_size == checkpoint.file_size
+            && checkpoint.cursor.safe_offset == discovered.file_size
+            && discovered.mtime_ns != checkpoint.mtime_ns)
         || discovered.file_size < checkpoint.cursor.safe_offset
         || checkpoint.prefix_hash.is_empty()
         || current_prefix != checkpoint.prefix_hash;
@@ -644,6 +702,12 @@ fn modified_ns(metadata: &Metadata) -> u128 {
         .ok()
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |duration| duration.as_nanos())
+}
+
+fn is_zstd(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|v| v.to_str())
+        .is_some_and(|n| n.ends_with(".jsonl.zst"))
 }
 
 fn prefix_hash(path: &Path) -> AppResult<String> {

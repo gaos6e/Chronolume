@@ -24,7 +24,7 @@
         "minInputTokens": 272001
       }
     ],
-    "checkedOn": "2026-12-12"
+    "checkedOn": "2026-12-24"
   },
   {
     "provider": "openai",
@@ -95,11 +95,23 @@
       "read": "30",
       "write": null
     },
-    "sourceUrl": "https://developers.openai.com/api/docs/models/gpt-5.5-pro",
-    "note": "标准 API 文本价，缓存读取与普通输入同价。",
+    "sourceUrl": "https://developers.openai.com/api/docs/pricing",
+    "note": "标准 API 文本价。单次输入超过 272,000 Token 时整次请求采用长上下文价。缓存读取与普通输入同价。",
     "aliases": [],
-    "tiers": [],
-    "checkedOn": "2026-12-12"
+    "tiers": [
+      {
+        "suffix": "long",
+        "label": "输入超过 272,000 Token",
+        "rates": {
+          "input": "60",
+          "output": "270",
+          "read": "60",
+          "write": null
+        },
+        "minInputTokens": 272001
+      }
+    ],
+    "checkedOn": "2026-12-24"
   },
   {
     "provider": "openai",
@@ -126,7 +138,7 @@
         "minInputTokens": 272001
       }
     ],
-    "checkedOn": "2026-12-12"
+    "checkedOn": "2026-12-24"
   },
   {
     "provider": "openai",
@@ -800,7 +812,7 @@
         "minInputTokens": 272001
       }
     ],
-    "checkedOn": "2026-11-17"
+    "checkedOn": "2026-12-24"
   },
   {
     "provider": "openai",
@@ -827,7 +839,7 @@
         "minInputTokens": 272001
       }
     ],
-    "checkedOn": "2026-11-17"
+    "checkedOn": "2026-12-24"
   },
   {
     "provider": "openai",
@@ -997,8 +1009,10 @@
       "write": null
     },
     "sourceUrl": "https://aistudio.google.com/docs/pricing#gemini-4-hydrogen",
-    "note": "标准文本价。2027-01-12 起缓存写入按输入价的 1.25 倍计费。",
-    "aliases": [],
+    "note": "Antigravity 的用量按 Hydrogen 标准价估算。2027-01-12 起缓存写入按输入价的 1.25 倍计费。",
+    "aliases": [
+      "gemini-4-hydrogen-tiered"
+    ],
     "tiers": [
       {
         "suffix": "cache-write",
@@ -1012,7 +1026,7 @@
         "startsAtMs": 1799712000000
       }
     ],
-    "checkedOn": "2026-12-12"
+    "checkedOn": "2026-12-24"
   },
   {
     "provider": "google",
@@ -1039,10 +1053,10 @@
       "write": "1.767"
     },
     "sourceUrl": "https://www.alibabacloud.com/help/en/model-studio/qwen4-max",
-    "note": "新加坡 Global 部署标准价，缓存写入按 5 分钟估算。",
+    "note": "新加坡 Global 部署标准价，缓存写入按 5 分钟估算。1 小时缓存写入按输入价的 2 倍估算。",
     "aliases": [],
     "tiers": [],
-    "checkedOn": "2026-12-12"
+    "checkedOn": "2026-12-24"
   },
   {
     "provider": "tencent",
@@ -1081,9 +1095,10 @@
       "write": null
     },
     "sourceUrl": "https://api-docs.deepseek.com/quick_start/pricing/",
-    "note": "按请求 UTC 时间选择高峰或非高峰半价，含 2026 年中国节假日。",
+    "note": "按请求的 UTC 时间选择高峰或非高峰半价，含 2026 年和 2027 年中国节假日。",
     "aliases": [
-      "deepseek-v4-pro-0813"
+      "deepseek-v4-pro-0813",
+      "deepseek-v4-pro-202606"
     ],
     "tiers": [
       {
@@ -1098,7 +1113,7 @@
         "offPeak": true
       }
     ],
-    "checkedOn": "2026-12-12"
+    "checkedOn": "2026-12-24"
   },
   {
     "provider": "deepseek",
@@ -1110,14 +1125,15 @@
       "write": null
     },
     "sourceUrl": "https://api-docs.deepseek.com/quick_start/pricing/",
-    "note": "按请求 UTC 时间选择高峰或非高峰半价，含 2026 年中国节假日。",
+    "note": "按请求的 UTC 时间选择高峰或非高峰半价，含 2026 年和 2027 年中国节假日。",
     "aliases": [
       "deepseek-flash",
       "deepseek-v4.1-flash-1017",
       "deepseek-v4-flash",
       "deepseek-v4-flash-vision-exp",
       "deepseek-v4.1-flash-ultra-fast",
-      "deepseek-v4.1-flash-ultra"
+      "deepseek-v4.1-flash-ultra",
+      "deepseek-v4.1-flash-1214"
     ],
     "tiers": [
       {
@@ -1132,7 +1148,7 @@
         "offPeak": true
       }
     ],
-    "checkedOn": "2026-12-12"
+    "checkedOn": "2026-12-24"
   },
   {
     "provider": "google",
@@ -2411,5 +2427,492 @@
     ],
     "tiers": [],
     "checkedOn": "2026-11-07"
+  },
+  {
+    "provider": "openai",
+    "id": "gpt-6.1-terra",
+    "rates": {
+      "input": "1",
+      "output": "5",
+      "read": "0.05",
+      "write": "1.25"
+    },
+    "sourceUrl": "https://developers.openai.com/api/docs/pricing",
+    "note": "标准 API 文本价，缓存写入按 30 分钟估算。输入超过 272,000 Token 时整次请求采用长上下文价。",
+    "aliases": [],
+    "tiers": [
+      {
+        "suffix": "long",
+        "label": "输入超过 272,000 Token",
+        "rates": {
+          "input": "2",
+          "output": "7.5",
+          "read": "0.1",
+          "write": "2.5"
+        },
+        "minInputTokens": 272001
+      }
+    ],
+    "checkedOn": "2026-12-24"
+  },
+  {
+    "provider": "openai",
+    "id": "gpt-6-luna",
+    "rates": {
+      "input": "0.1",
+      "output": "0.5",
+      "read": "0.01",
+      "write": "0.125"
+    },
+    "sourceUrl": "https://developers.openai.com/api/docs/pricing",
+    "note": "标准 API 文本价，缓存写入按 30 分钟估算。输入超过 272,000 Token 时整次请求采用长上下文价。",
+    "aliases": [],
+    "tiers": [
+      {
+        "suffix": "long",
+        "label": "输入超过 272,000 Token",
+        "rates": {
+          "input": "0.2",
+          "output": "0.75",
+          "read": "0.02",
+          "write": "0.25"
+        },
+        "minInputTokens": 272001
+      }
+    ],
+    "checkedOn": "2026-12-24"
+  },
+  {
+    "provider": "openai",
+    "id": "gpt-6-astra",
+    "rates": {
+      "input": "10",
+      "output": "50",
+      "read": "1",
+      "write": "12.5"
+    },
+    "sourceUrl": "https://developers.openai.com/api/docs/pricing",
+    "note": "标准 API 文本价，缓存写入按 30 分钟估算。输入超过 272,000 Token 时整次请求采用长上下文价。",
+    "aliases": [],
+    "tiers": [
+      {
+        "suffix": "long",
+        "label": "输入超过 272,000 Token",
+        "rates": {
+          "input": "20",
+          "output": "75",
+          "read": "2",
+          "write": "25"
+        },
+        "minInputTokens": 272001
+      }
+    ],
+    "checkedOn": "2026-12-24"
+  },
+  {
+    "provider": "openai",
+    "id": "gpt-6.1-sol",
+    "rates": {
+      "input": "2",
+      "output": "10",
+      "read": "0.1",
+      "write": "2.5"
+    },
+    "sourceUrl": "https://developers.openai.com/api/docs/pricing",
+    "note": "标准 API 文本价，缓存写入按 30 分钟估算。输入超过 272,000 Token 时整次请求采用长上下文价。",
+    "aliases": [],
+    "tiers": [
+      {
+        "suffix": "long",
+        "label": "输入超过 272,000 Token",
+        "rates": {
+          "input": "4",
+          "output": "15",
+          "read": "0.2",
+          "write": "5"
+        },
+        "minInputTokens": 272001
+      }
+    ],
+    "checkedOn": "2026-12-24"
+  },
+  {
+    "provider": "openai",
+    "id": "gpt-6-sol",
+    "rates": {
+      "input": "2",
+      "output": "10",
+      "read": "0.2",
+      "write": "2.5"
+    },
+    "sourceUrl": "https://developers.openai.com/api/docs/pricing",
+    "note": "标准 API 文本价，缓存写入按 30 分钟估算。输入超过 272,000 Token 时整次请求采用长上下文价。",
+    "aliases": [],
+    "tiers": [
+      {
+        "suffix": "long",
+        "label": "输入超过 272,000 Token",
+        "rates": {
+          "input": "4",
+          "output": "15",
+          "read": "0.4",
+          "write": "5"
+        },
+        "minInputTokens": 272001
+      }
+    ],
+    "checkedOn": "2026-12-24"
+  },
+  {
+    "provider": "openai",
+    "id": "gpt-5.6-sol",
+    "rates": {
+      "input": "5",
+      "output": "30",
+      "read": "0.5",
+      "write": "6.25"
+    },
+    "sourceUrl": "https://developers.openai.com/api/docs/pricing",
+    "note": "标准 API 文本价，缓存写入按 30 分钟估算。输入超过 272,000 Token 时整次请求采用长上下文价。",
+    "aliases": [],
+    "tiers": [
+      {
+        "suffix": "long",
+        "label": "输入超过 272,000 Token",
+        "rates": {
+          "input": "10",
+          "output": "45",
+          "read": "1",
+          "write": "12.5"
+        },
+        "minInputTokens": 272001
+      }
+    ],
+    "checkedOn": "2026-12-24"
+  },
+  {
+    "provider": "openai",
+    "id": "gpt-5.6-terra",
+    "rates": {
+      "input": "2",
+      "output": "12",
+      "read": "0.2",
+      "write": "2.5"
+    },
+    "sourceUrl": "https://developers.openai.com/api/docs/pricing",
+    "note": "标准 API 文本价，缓存写入按 30 分钟估算。输入超过 272,000 Token 时整次请求采用长上下文价。",
+    "aliases": [],
+    "tiers": [
+      {
+        "suffix": "long",
+        "label": "输入超过 272,000 Token",
+        "rates": {
+          "input": "4",
+          "output": "18",
+          "read": "0.4",
+          "write": "5"
+        },
+        "minInputTokens": 272001
+      }
+    ],
+    "checkedOn": "2026-12-24"
+  },
+  {
+    "provider": "openai",
+    "id": "gpt-5.6-luna",
+    "rates": {
+      "input": "0.2",
+      "output": "1.2",
+      "read": "0.02",
+      "write": "0.25"
+    },
+    "sourceUrl": "https://developers.openai.com/api/docs/pricing",
+    "note": "标准 API 文本价，缓存写入按 30 分钟估算。输入超过 272,000 Token 时整次请求采用长上下文价。",
+    "aliases": [],
+    "tiers": [
+      {
+        "suffix": "long",
+        "label": "输入超过 272,000 Token",
+        "rates": {
+          "input": "0.4",
+          "output": "1.8",
+          "read": "0.04",
+          "write": "0.5"
+        },
+        "minInputTokens": 272001
+      }
+    ],
+    "checkedOn": "2026-12-24"
+  },
+  {
+    "provider": "openai",
+    "id": "gpt-5.5",
+    "rates": {
+      "input": "5",
+      "output": "30",
+      "read": "0.5",
+      "write": null
+    },
+    "sourceUrl": "https://developers.openai.com/api/docs/pricing",
+    "note": "标准 API 文本价。输入超过 272,000 Token 时整次请求采用长上下文价。",
+    "aliases": [],
+    "tiers": [
+      {
+        "suffix": "long",
+        "label": "输入超过 272,000 Token",
+        "rates": {
+          "input": "10",
+          "output": "45",
+          "read": "1",
+          "write": null
+        },
+        "minInputTokens": 272001
+      }
+    ],
+    "checkedOn": "2026-12-24"
+  },
+  {
+    "provider": "openai",
+    "id": "gpt-5.4",
+    "rates": {
+      "input": "2.5",
+      "output": "15",
+      "read": "0.25",
+      "write": null
+    },
+    "sourceUrl": "https://developers.openai.com/api/docs/pricing",
+    "note": "标准 API 文本价。输入超过 272,000 Token 时整次请求采用长上下文价。",
+    "aliases": [],
+    "tiers": [
+      {
+        "suffix": "long",
+        "label": "输入超过 272,000 Token",
+        "rates": {
+          "input": "5",
+          "output": "22.5",
+          "read": "0.5",
+          "write": null
+        },
+        "minInputTokens": 272001
+      }
+    ],
+    "checkedOn": "2026-12-24"
+  },
+  {
+    "provider": "anthropic",
+    "id": "claude-opus-5-6",
+    "rates": {
+      "input": "4",
+      "output": "20",
+      "read": "0.20",
+      "write": "5"
+    },
+    "sourceUrl": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "note": "标准全球 API，缓存写入按 5 分钟和 1 小时档位估算。",
+    "aliases": [
+      "claude-opus-5.6",
+      "anthropic.claude-opus-5-6",
+      "global.anthropic.claude-opus-5-6",
+      "us.anthropic.claude-opus-5-6",
+      "eu.anthropic.claude-opus-5-6",
+      "au.anthropic.claude-opus-5-6",
+      "jp.anthropic.claude-opus-5-6"
+    ],
+    "tiers": [],
+    "checkedOn": "2026-12-24"
+  },
+  {
+    "provider": "anthropic",
+    "id": "claude-sonnet-5-6",
+    "rates": {
+      "input": "2",
+      "output": "10",
+      "read": "0.10",
+      "write": "2.5"
+    },
+    "sourceUrl": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "note": "标准全球 API，缓存写入按 5 分钟和 1 小时档位估算。",
+    "aliases": [
+      "claude-sonnet-5.6",
+      "anthropic.claude-sonnet-5-6",
+      "global.anthropic.claude-sonnet-5-6",
+      "us.anthropic.claude-sonnet-5-6",
+      "eu.anthropic.claude-sonnet-5-6",
+      "au.anthropic.claude-sonnet-5-6",
+      "jp.anthropic.claude-sonnet-5-6",
+      "ca.anthropic.claude-sonnet-5-6"
+    ],
+    "tiers": [],
+    "checkedOn": "2026-12-24"
+  },
+  {
+    "provider": "google",
+    "id": "gemini-helium",
+    "rates": {
+      "input": "1.50",
+      "output": "7.50",
+      "read": "0.075",
+      "write": null
+    },
+    "sourceUrl": "https://aistudio.google.com/docs/pricing#gemini-helium",
+    "note": "标准文本价。2027-01-12 起缓存写入按输入价的 1.25 倍计费。",
+    "aliases": [],
+    "tiers": [
+      {
+        "suffix": "cache-write",
+        "label": "2027-01-12 起",
+        "rates": {
+          "input": "1.50",
+          "output": "7.50",
+          "read": "0.075",
+          "write": "1.875"
+        },
+        "startsAtMs": 1799712000000
+      }
+    ],
+    "checkedOn": "2026-12-24"
+  },
+  {
+    "provider": "minimax",
+    "id": "minimax-m4-highspeed",
+    "rates": {
+      "input": "1.60",
+      "output": "6.20",
+      "read": "0.10",
+      "write": null
+    },
+    "sourceUrl": "https://platform.minimax.io/docs/pricing/overview",
+    "note": "全球标准 API 价，不含美国托管附加费。",
+    "aliases": [
+      "minimax-m4-high-speed",
+      "minimax m4 highspeed"
+    ],
+    "tiers": [],
+    "checkedOn": "2026-12-24"
+  },
+  {
+    "provider": "moonshotai",
+    "id": "kimi-k3.2-flash",
+    "rates": {
+      "input": "0.30",
+      "output": "1.20",
+      "read": "0.006",
+      "write": "0.30"
+    },
+    "sourceUrl": "https://platform.kimi.ai/docs/pricing/chat",
+    "note": "全上下文统一标准价。5 分钟和 1 小时缓存写入分别为每百万 Token 0.30 和 0.60 美元。",
+    "aliases": [
+      "kimi-k3-2-flash"
+    ],
+    "tiers": [],
+    "checkedOn": "2026-12-24"
+  },
+  {
+    "provider": "typesafe",
+    "id": "jev-1.16",
+    "rates": {
+      "input": "0.021",
+      "output": "0",
+      "read": null,
+      "write": null
+    },
+    "sourceUrl": "https://typesafe.ai/pricing",
+    "note": "2026 年底前输入半价，输出免费。",
+    "aliases": [
+      "jev-1.16.0"
+    ],
+    "tiers": [
+      {
+        "suffix": "regular",
+        "label": "2027-01-01 UTC 起",
+        "rates": {
+          "input": "0.042",
+          "output": "0",
+          "read": null,
+          "write": null
+        },
+        "startsAtMs": 1798761600000
+      }
+    ],
+    "checkedOn": "2026-12-24"
+  },
+  {
+    "provider": "zai",
+    "id": "glm-4.6v-flashx",
+    "rates": {
+      "input": "0.04",
+      "output": "0.4",
+      "read": "0.004",
+      "write": null
+    },
+    "sourceUrl": "https://docs.z.ai/guides/overview/pricing",
+    "note": "按公开的输入和输出 Token 单价估算，不含缓存存储和工具费用。",
+    "aliases": [
+      "glm4.6vflashx"
+    ],
+    "tiers": [],
+    "checkedOn": "2026-12-24"
+  },
+  {
+    "provider": "zai",
+    "id": "glm-4.5v",
+    "rates": {
+      "input": "0.6",
+      "output": "1.8",
+      "read": "0.11",
+      "write": null
+    },
+    "sourceUrl": "https://docs.z.ai/guides/overview/pricing",
+    "note": "按公开的输入和输出 Token 单价估算，不含缓存存储和工具费用。",
+    "aliases": [
+      "glm4.5v"
+    ],
+    "tiers": [],
+    "checkedOn": "2026-12-24"
+  },
+  {
+    "provider": "zai",
+    "id": "glm-4-32b-0414-128k",
+    "rates": {
+      "input": "0.1",
+      "output": "0.1",
+      "read": null,
+      "write": null
+    },
+    "sourceUrl": "https://docs.z.ai/guides/overview/pricing",
+    "note": "按公开的输入和输出 Token 单价估算，不含缓存存储和工具费用。",
+    "aliases": [],
+    "tiers": [],
+    "checkedOn": "2026-12-24"
+  },
+  {
+    "provider": "zai",
+    "id": "glm-ocr",
+    "rates": {
+      "input": "0.03",
+      "output": "0.03",
+      "read": null,
+      "write": null
+    },
+    "sourceUrl": "https://docs.z.ai/guides/overview/pricing",
+    "note": "按公开的输入和输出 Token 单价估算，不含缓存存储和工具费用。",
+    "aliases": [],
+    "tiers": [],
+    "checkedOn": "2026-12-24"
+  },
+  {
+    "provider": "stepfun",
+    "id": "step-1o-turbo-vision",
+    "rates": {
+      "input": "0.36",
+      "output": "1.15",
+      "read": "0.07",
+      "write": null
+    },
+    "sourceUrl": "https://platform.stepfun.ai/docs/en/guides/pricing/details",
+    "note": "按 Token 计价，不含额外的工具调用费。",
+    "aliases": [],
+    "tiers": [],
+    "checkedOn": "2026-12-24"
   }
 ]

@@ -38,6 +38,8 @@ pub(super) struct Message {
     pub reported_cost: Option<i64>,
     pub tools: BTreeMap<String, String>,
     pub interval: Option<(i64, i64)>,
+    // Separate from activity: concurrent requests retain their own full duration.
+    pub response: Option<super::ResponseTiming>,
 }
 
 impl Message {
@@ -51,6 +53,9 @@ impl Message {
             self.provider = next.provider;
         }
         self.tools.extend(next.tools);
+        if next.response.is_some() {
+            self.response = next.response;
+        }
         if next.interval.is_some() {
             self.interval = next.interval;
         }
@@ -165,6 +170,7 @@ impl Snapshot {
                     .saturating_add(tokens.cached)
                     .saturating_add(tokens.write);
                 emit(ParsedRecord::Usage(UsageEvent {
+                    response: message.response.filter(|_| tokens.output > 0),
                     timed_output_tokens: timing.timed_output_tokens,
                     byte_offset: ordinal,
                     event_ordinal: ordinal,

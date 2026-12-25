@@ -97,12 +97,39 @@ pub struct SessionRow {
     pub output_tokens: i64,
     pub reasoning_tokens: i64,
     pub tokens_per_second: Option<f64>,
+    pub tps_timing: TpsTiming,
     pub average_first_token_latency_ms: Option<f64>,
     pub first_token_latency_sample_count: i64,
     pub estimated_cost_microusd: Option<i64>,
     pub unpriced_event_count: i64,
     pub archived: bool,
     pub integrity_status: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TpsTiming {
+    pub measured_output: i64,
+    pub total_output: i64,
+    pub duration_ms: i64,
+    pub sample_count: i64,
+    pub estimated_count: i64,
+    pub coverage: Option<f64>,
+}
+
+impl TpsTiming {
+    fn from_row(row: &rusqlite::Row<'_>, start: usize) -> rusqlite::Result<Self> {
+        let measured_output = row.get::<_, Option<i64>>(start)?.unwrap_or_default();
+        let total_output: i64 = row.get(start + 4)?;
+        Ok(Self {
+            measured_output,
+            total_output,
+            duration_ms: row.get::<_, Option<i64>>(start + 1)?.unwrap_or_default(),
+            sample_count: row.get::<_, Option<i64>>(start + 2)?.unwrap_or_default(),
+            estimated_count: row.get::<_, Option<i64>>(start + 3)?.unwrap_or_default(),
+            coverage: (total_output > 0).then(|| measured_output as f64 / total_output as f64),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -123,6 +150,7 @@ pub struct ModelRow {
     pub unpriced_event_count: i64,
     pub average_cost_microusd_per_million_tokens: Option<f64>,
     pub average_tokens_per_second: Option<f64>,
+    pub tps_timing: TpsTiming,
     pub average_first_token_latency_ms: Option<f64>,
     pub first_token_latency_sample_count: i64,
     pub last_used_at_ms: Option<i64>,
@@ -509,7 +537,8 @@ impl UsageQuery {
                         s.unpriced_event_count, s.archived, s.integrity_status,
                         l.average_latency_ms, COALESCE(l.sample_count, 0),
                         s.agent, s.parent_session_id, s.cache_write_tokens, s.cache_write_1h_tokens, s.reported_cost_microusd,
-                        {session_tps}
+                        {session_tps}, r.measured_output, r.response_ms,
+                        r.sample_count, r.estimated_count, s.output_tokens
                  FROM sessions s JOIN named_workspaces w ON w.id = s.workspace_id
                  {latency_join}
                  WHERE {condition}
@@ -533,15 +562,64 @@ impl UsageQuery {
         let (page, page_size, offset) = page_args(query.page, query.page_size);
         let range = self.resolve_range(&query.filters.range, Utc::now().timestamp_millis())?;
         let (mut condition, mut values) = rollup_conditions(&query.filters, &range, "d");
-        condition.push_str(" AND TRIM(LOWER(d.model_raw)) NOT IN ('', 'unknown', '(unknown)')");
-        if !query.search.trim().is_empty() {
-            condition.push_str(" AND d.model_raw LIKE ?");
-            let needle = format!(
-                "%{}%",
-                crate::pricing::canonical_model_name(query.search.trim())
+        let filter_models = |alias: &str, sql: &mut String, args: &mut Vec<SqlValue>| {
+            sql.push_str(&format!(
+                " AND TRIM(LOWER({alias}.model_raw)) NOT IN ('', 'unknown', '(unknown)')"
+            ));
+            if !query.search.trim().is_empty() {
+                sql.push_str(&format!(" AND {alias}.model_raw LIKE ?"));
+                args.push(SqlValue::Text(format!(
+                    "%{}%",
+                    crate::pricing::canonical_model_name(query.search.trim())
+                )));
+            }
+        };
+        filter_models("d", &mut condition, &mut values);
+        // For recent partial days, filter the request end at millisecond
+        // precision. Other model-page totals keep their existing date semantics.
+        let now = Utc::now().timestamp_millis();
+        let precise = match query.filters.range.preset {
+            super::RangePreset::Last24Hours => true,
+            super::RangePreset::Custom => {
+                let start = super::local_midnight_utc_ms(range.start_date, self.timezone)?;
+                let next = range
+                    .end_date
+                    .succ_opt()
+                    .ok_or_else(|| AppError::new("invalid_range", "结束日期超出范围"))?;
+                range.start_ms != start
+                    || range.end_ms != super::local_midnight_utc_ms(next, self.timezone)?
+            }
+            _ => false,
+        } && self.event_detail_available(&range, now)?;
+        let (timing_sql, timing_values) = if precise {
+            let (mut where_sql, mut args) = super::detail_time_conditions(
+                &query.filters,
+                &range,
+                "s",
+                "e",
+                "COALESCE(e.response_end_ms, e.occurred_at_ms)",
             );
-            values.push(SqlValue::Text(needle));
-        }
+            filter_models("e", &mut where_sql, &mut args);
+            (format!("SELECT e.model_raw,
+                        SUM(CASE WHEN e.response_ms > 0 THEN e.output_tokens ELSE 0 END) measured_output,
+                        SUM(e.response_ms) response_ms, COUNT(e.response_ms) sample_count,
+                        SUM(e.response_estimated) estimated_count,
+                        SUM(e.output_tokens) total_output, 0 output_shift
+                      FROM usage_events e JOIN sessions s ON s.id=e.session_id
+                      WHERE {where_sql} GROUP BY e.model_raw"), args)
+        } else {
+            (format!("SELECT d.model_raw, SUM(d.measured_output) measured_output,
+                         SUM(d.response_ms) response_ms, SUM(d.sample_count) sample_count,
+                         SUM(d.estimated_count) estimated_count, NULL total_output, SUM(d.output_shift) output_shift
+                      FROM (SELECT r.*, s.workspace_id, s.archived, s.agent
+                            FROM session_daily_responses r JOIN sessions s ON s.id=r.session_id) d
+                      WHERE {condition} GROUP BY d.model_raw"), values.clone())
+        };
+        let timing_total = if precise {
+            "COALESCE(MAX(r.total_output),0)"
+        } else {
+            "COALESCE(SUM(d.output_tokens),0) + COALESCE(MAX(r.output_shift),0)"
+        };
         let order = model_order(&query.sort);
         let direction = if query.descending { "DESC" } else { "ASC" };
         let nulls_last = if matches!(query.sort.as_str(), "tps" | "ttft") {
@@ -550,51 +628,59 @@ impl UsageQuery {
             String::new()
         };
         self.store.with_reader(|connection| {
-            let count_sql = format!(
-                "SELECT COUNT(*) FROM (
-                    SELECT d.model_raw FROM session_daily_usage d
-                    WHERE {condition} GROUP BY d.model_raw
-                 )"
+            // A response may end on a day with neither billing nor activity
+            // for that model. Keep its timing visible without moving any usage.
+            let scope = format!(
+                "WITH responses AS ({timing_sql}),
+                      usage AS MATERIALIZED (
+                          SELECT model_raw, session_id, pricing_model_id, input_tokens, fresh_input_tokens,
+                                 cached_input_tokens, output_tokens, reasoning_tokens, total_tokens,
+                                 priced_cost_microusd, priced_event_count, unpriced_event_count,
+                                 last_activity_at_ms, cache_write_tokens
+                          FROM session_daily_usage d WHERE {condition}
+                      ),
+                      models AS (
+                          SELECT model_raw FROM usage
+                          UNION SELECT model_raw FROM responses WHERE measured_output > 0
+                      )"
             );
-            let total: i64 =
-                connection.query_row(&count_sql, params_from_iter(values.iter()), |row| {
-                    row.get(0)
-                })?;
             let sql = format!(
-                "WITH latency AS (
+                "{scope}, latency AS (
                     SELECT d.model_raw, AVG(d.latency_ms) AS average_latency_ms, COUNT(*) AS sample_count
                     FROM (
                         SELECT l.*, s.workspace_id, s.archived
                         FROM session_turn_latencies l JOIN sessions s ON s.id = l.session_id
                     ) d WHERE {condition} GROUP BY d.model_raw
-                 ), timed_usage AS (
-                    SELECT d.*, SUM(d.active_ms - d.tps_excluded_ms) OVER (
-                        PARTITION BY d.session_id, d.local_date, d.timezone_id,
-                                     d.model_provider, d.model_raw, d.archived
-                    ) AS model_active_ms
-                    FROM session_daily_usage d WHERE {condition}
                  )
-                 SELECT d.model_raw, NULLIF(MAX(d.pricing_model_id), ''),
-                        COUNT(DISTINCT d.session_id), SUM(d.input_tokens),
-                        SUM(d.fresh_input_tokens), SUM(d.cached_input_tokens),
-                        SUM(d.output_tokens), SUM(d.reasoning_tokens), SUM(d.total_tokens),
-                        SUM(d.priced_cost_microusd), SUM(d.priced_event_count),
-                        SUM(d.unpriced_event_count), MAX(d.last_activity_at_ms),
-                        {tps}, MAX(l.average_latency_ms), COALESCE(MAX(l.sample_count), 0),
-                        SUM(d.cache_write_tokens), {cache_hit_rate}
-                 FROM timed_usage d LEFT JOIN latency l ON l.model_raw = d.model_raw
-                 GROUP BY d.model_raw
-                 ORDER BY {nulls_last}{order} {direction}, d.model_raw ASC LIMIT ? OFFSET ?",
+                 SELECT m.model_raw, NULLIF(MAX(d.pricing_model_id), ''),
+                        COUNT(DISTINCT d.session_id), COALESCE(SUM(d.input_tokens),0),
+                        COALESCE(SUM(d.fresh_input_tokens),0), COALESCE(SUM(d.cached_input_tokens),0),
+                        COALESCE(SUM(d.output_tokens),0), COALESCE(SUM(d.reasoning_tokens),0),
+                        COALESCE(SUM(d.total_tokens),0), COALESCE(SUM(d.priced_cost_microusd),0),
+                        COALESCE(SUM(d.priced_event_count),0), COALESCE(SUM(d.unpriced_event_count),0),
+                        MAX(d.last_activity_at_ms), {tps}, MAX(l.average_latency_ms),
+                        COALESCE(MAX(l.sample_count), 0), COALESCE(SUM(d.cache_write_tokens),0),
+                        {cache_hit_rate}, MAX(r.measured_output), MAX(r.response_ms),
+                        MAX(r.sample_count), MAX(r.estimated_count), {timing_total}, COUNT(*) OVER ()
+                 FROM models m LEFT JOIN usage d ON d.model_raw = m.model_raw
+                 LEFT JOIN latency l ON l.model_raw = m.model_raw
+                 LEFT JOIN responses r ON r.model_raw = m.model_raw
+                 GROUP BY m.model_raw
+                 ORDER BY {nulls_last}{order} {direction}, m.model_raw ASC LIMIT ? OFFSET ?",
                 tps = MODEL_TPS_SQL,
                 cache_hit_rate = cache_hit_rate_sql("d"),
             );
-            let mut paged_values = values.clone();
+            let mut scope_values = timing_values;
+            scope_values.extend_from_slice(&values);
+            let mut paged_values = scope_values.clone();
             paged_values.extend(values);
             paged_values.push(SqlValue::Integer(i64::from(page_size)));
             paged_values.push(SqlValue::Integer(offset));
+            let mut total = 0_i64;
             let mut statement = connection.prepare(&sql)?;
             let items = statement
                 .query_map(params_from_iter(paged_values.iter()), |row| {
+                    total = row.get(23)?;
                     let sessions: i64 = row.get(2)?;
                     let input: i64 = row.get(3)?;
                     let cached: i64 = row.get(5)?;
@@ -619,12 +705,20 @@ impl UsageQuery {
                         average_cost_microusd_per_million_tokens: priced_cost
                             .map(|value| value as f64 * 1_000_000_f64 / total_tokens.max(1) as f64),
                         average_tokens_per_second: row.get(13)?,
+                        tps_timing: TpsTiming::from_row(row, 18)?,
                         average_first_token_latency_ms: row.get(14)?,
                         first_token_latency_sample_count: row.get(15)?,
                         last_used_at_ms: row.get(12)?,
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
+            if items.is_empty() && offset > 0 {
+                total = connection.query_row(
+                    &format!("{scope} SELECT COUNT(*) FROM models"),
+                    params_from_iter(scope_values.iter()),
+                    |row| row.get(0),
+                )?;
+            }
             Ok(Page {
                 items,
                 page,
@@ -822,7 +916,8 @@ impl UsageQuery {
                             s.unpriced_event_count, s.archived, s.integrity_status,
                             l.average_latency_ms, COALESCE(l.sample_count, 0),
                         s.agent, s.parent_session_id, s.cache_write_tokens, s.cache_write_1h_tokens, s.reported_cost_microusd,
-                        {session_tps}
+                        {session_tps}, r.measured_output, r.response_ms,
+                        r.sample_count, r.estimated_count, s.output_tokens
                      FROM sessions s JOIN named_workspaces w ON w.id = s.workspace_id
                      {latency_join}
                      WHERE s.id = ?1
@@ -1047,15 +1142,17 @@ const SESSION_LATENCY_JOIN_SQL: &str = "LEFT JOIN (
     SELECT session_id, AVG(latency_ms) AS average_latency_ms, COUNT(*) AS sample_count
     FROM session_turn_latencies WHERE LOWER(TRIM(model_raw)) <> 'codex-auto-review'
     GROUP BY session_id
-) l ON l.session_id = s.id";
+) l ON l.session_id = s.id
+LEFT JOIN (
+    SELECT session_id, SUM(measured_output) measured_output, SUM(response_ms) response_ms,
+           SUM(sample_count) sample_count, SUM(estimated_count) estimated_count
+    FROM session_daily_responses GROUP BY session_id
+) r ON r.session_id = s.id";
 
-// Usage totals retain untimed rows, but TPS and its sorting must use the same
-// timed subset for both numerator and denominator.
-// Pricing brackets may split usage and timing into separate rows for the same
-// session/model/day. Eligibility follows that model's timing, not its price ID.
-const SESSION_TPS_SQL: &str = "CAST(CASE WHEN s.agent = 'antigravity' THEN s.timed_output_tokens ELSE s.output_tokens END AS REAL) * 1000.0 / NULLIF(s.active_ms - s.tps_excluded_ms, 0)";
-const MODEL_TPS_SQL: &str = "CAST(SUM(CASE WHEN d.model_active_ms > 0 THEN CASE WHEN d.agent = 'antigravity' THEN d.timed_output_tokens ELSE d.output_tokens END END) AS REAL) \
-                           * 1000.0 / NULLIF(SUM(d.active_ms - d.tps_excluded_ms), 0)";
+// Both sides of the rate must come from the same measured requests. MAX reads
+// the single model aggregate without multiplying it across price brackets.
+const SESSION_TPS_SQL: &str = "r.measured_output * 1000.0 / NULLIF(r.response_ms, 0)";
+const MODEL_TPS_SQL: &str = "MAX(r.measured_output) * 1000.0 / NULLIF(MAX(r.response_ms), 0)";
 
 fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRow> {
     let model: String = row.get(10)?;
@@ -1085,6 +1182,7 @@ fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRow> {
         output_tokens: row.get(15)?,
         reasoning_tokens: row.get(16)?,
         tokens_per_second: row.get(28)?,
+        tps_timing: TpsTiming::from_row(row, 29)?,
         average_first_token_latency_ms: row.get(21)?,
         first_token_latency_sample_count: row.get(22)?,
         estimated_cost_microusd: row.get(17)?,
@@ -1147,12 +1245,12 @@ fn session_order(sort: &str) -> &'static str {
 fn model_order(sort: &str) -> &'static str {
     match sort {
         "sessions" => "COUNT(DISTINCT d.session_id)",
-        "cost" => "SUM(d.priced_cost_microusd)",
-        "name" => "model_strength_key(d.model_raw)",
+        "cost" => "COALESCE(SUM(d.priced_cost_microusd),0)",
+        "name" => "model_strength_key(m.model_raw)",
         "recent" => "MAX(d.last_activity_at_ms)",
         "tps" => MODEL_TPS_SQL,
         "ttft" => "MAX(l.average_latency_ms)",
-        _ => "SUM(d.total_tokens)",
+        _ => "COALESCE(SUM(d.total_tokens),0)",
     }
 }
 
@@ -1335,6 +1433,13 @@ mod tests {
                            'w1', 'openai', 'gpt-5.6-sol', 1, 1000, 9000, 9000)",
                 [],
             )?;
+            transaction.execute(
+                "INSERT INTO session_daily_responses (session_id,source_file_id,local_date,timezone_id,
+                    model_provider,model_raw,measured_output,response_ms,sample_count,estimated_count)
+                 SELECT session_id,(SELECT id FROM source_files WHERE source_key='jsonl:s1'),local_date,
+                    timezone_id,model_provider,model_raw,output_tokens,active_ms,1,1
+                 FROM session_daily_usage WHERE output_tokens>0 AND active_ms>0", [])?;
+            transaction.execute("UPDATE sessions SET output_tokens=9700 WHERE id='s2'", [])?;
             transaction.execute("DELETE FROM usage_events", [])?;
             Ok(())
         }).unwrap();
@@ -1531,12 +1636,13 @@ mod tests {
     }
 
     #[test]
-    fn tps_uses_output_and_active_milliseconds_and_survives_event_retention() {
+    fn tps_uses_measured_responses_and_survives_event_retention() {
         let query = tps_query();
         let sessions = query.sessions(&list_query()).unwrap();
         let session = sessions.items.iter().find(|row| row.id == "s1").unwrap();
         let detail = query.session_detail("s1").unwrap();
         assert_eq!(session.tokens_per_second, Some(60.0));
+        assert_eq!(session.tps_timing.coverage, Some(1.0));
         assert_eq!(session.tokens_per_second, detail.session.tokens_per_second);
         assert_eq!(detail.retained_event_count, 0);
         assert_eq!(
@@ -1553,7 +1659,7 @@ mod tests {
                 .unwrap()
                 .session
                 .tokens_per_second,
-            Some(0.0)
+            None
         );
     }
 
@@ -1589,10 +1695,12 @@ mod tests {
             .unwrap();
         assert_eq!(model.average_tokens_per_second, Some(30.0));
         assert_eq!(model.output_tokens, 51200);
+        assert_eq!(model.tps_timing.measured_output, 1200);
+        assert_eq!(model.tps_timing.coverage, Some(1200.0 / 51200.0));
         assert_eq!(model.session_count, 3);
         request.descending = false;
         assert_eq!(
-            query.models(&request).unwrap().items[1].model,
+            query.models(&request).unwrap().items[0].model,
             "gpt-5.6-sol"
         );
         request.filters.model = Some("gpt-5.6-sol".into());
@@ -1648,24 +1756,24 @@ mod tests {
         for (descending, session_ids, model_names) in [
             (
                 true,
-                vec!["s5", "s1", "s2", "s4", "s3"],
+                vec!["s2", "s5", "s1", "s3", "s4"],
                 vec![
                     "gpt-quick",
                     "gpt-other",
                     "gpt-5.6-sol",
-                    "gpt-zero",
                     "gpt-null",
+                    "gpt-zero",
                 ],
             ),
             (
                 false,
-                vec!["s4", "s2", "s1", "s5", "s3"],
+                vec!["s1", "s5", "s2", "s3", "s4"],
                 vec![
-                    "gpt-zero",
                     "gpt-5.6-sol",
                     "gpt-other",
                     "gpt-quick",
                     "gpt-null",
+                    "gpt-zero",
                 ],
             ),
         ] {
@@ -1696,13 +1804,13 @@ mod tests {
                     .find(|row| row.model == "gpt-zero")
                     .unwrap()
                     .average_tokens_per_second,
-                Some(0.0)
+                None
             );
         }
         request.page_size = 2;
         request.page = 2;
-        assert_eq!(query.sessions(&request).unwrap().items[0].id, "s3");
-        assert_eq!(query.models(&request).unwrap().items[0].model, "gpt-null");
+        assert_eq!(query.sessions(&request).unwrap().items[0].id, "s4");
+        assert_eq!(query.models(&request).unwrap().items[0].model, "gpt-zero");
     }
 
     #[test]

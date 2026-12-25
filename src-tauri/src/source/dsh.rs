@@ -223,6 +223,7 @@ pub(super) fn discover(root: &Path) -> AppResult<Vec<SourceChange>> {
 }
 
 struct Attempt {
+    has_start: bool,
     key: String,
     started: i64,
 }
@@ -338,6 +339,7 @@ pub(super) fn stream(
             attempts.insert(
                 (turn, step),
                 Attempt {
+                    has_start: true,
                     key: format!("{}:{seq}", header.id),
                     started: time,
                 },
@@ -362,6 +364,7 @@ pub(super) fn stream(
             continue;
         }
         let attempt = attempts.entry((turn, step)).or_insert_with(|| Attempt {
+            has_start: false,
             key: format!("{}:turn:{turn}:step:{step}", header.id),
             started: time,
         });
@@ -378,6 +381,7 @@ pub(super) fn stream(
                 tokens: None,
                 reported_cost: None,
                 tools: BTreeMap::new(),
+                response: None,
                 interval: None,
             });
         message.provider = provider.into();
@@ -440,6 +444,9 @@ pub(super) fn stream(
                     .tools
                     .insert(data.call_id.unwrap_or_else(|| format!("call:{seq}")), name);
             }
+        }
+        if row.kind == "assistant/message" && attempt.has_start {
+            message.response = super::ResponseTiming::new(attempt.started, time, false);
         }
         if row.kind == "step/end" {
             message.interval = (time > attempt.started).then_some((attempt.started, time));

@@ -73,9 +73,10 @@ impl UsageStore {
                         cumulative_output_tokens, cumulative_reasoning_tokens,
                         relevant_event_ordinal, open_task_turn_id, open_task_started_at_ms,
                         logs_rowid_watermark, contains_embedded_history, user_wait_timing_json, first_token_context_json,
-                        {needs_repair}
+                        {needs_repair}, codex_usage_json, status = 'missing'
                  FROM source_files
-                 WHERE source_kind IN ('session', 'archived_session', 'state_db', 'logs_db')",
+                 WHERE source_kind IN ('session', 'archived_session', 'state_db', 'logs_db')
+                   AND source_key NOT LIKE 'recovery:%'",
             ))?;
             let rows = statement.query_map([], |row| {
                 if repair && row.get::<_, bool>(24)? {
@@ -93,6 +94,7 @@ impl UsageStore {
                     prefix_hash: row.get(6)?,
                     parser_version: row.get(7)?,
                     cursor: SourceCursor {
+                        previously_missing: row.get(26)?,
                         safe_offset: nonnegative_u64(row.get::<_, i64>(8)?),
                         complete_line_offset: nonnegative_u64(row.get::<_, i64>(9)?),
                         current_model_raw: row.get(10)?,
@@ -115,6 +117,10 @@ impl UsageStore {
                                     Box::new(error),
                                 )
                             })?,
+                        codex_usage: serde_json::from_str(&row.get::<_, String>(25)?)
+                            .map_err(|error| rusqlite::Error::FromSqlConversionFailure(
+                                25, rusqlite::types::Type::Text, Box::new(error),
+                            ))?,
                         first_token_context: serde_json::from_str(&row.get::<_, String>(23)?)
                             .map_err(|error| rusqlite::Error::FromSqlConversionFailure(
                                 23, rusqlite::types::Type::Text, Box::new(error),
@@ -215,6 +221,59 @@ impl UsageStore {
                 .map_err(AppError::from)
                 .map_err(|error| ingest_stage("read_previous_session", error))?
                 .flatten();
+            if change.action == ChangeAction::Replay
+                && let Some(session) = previous_session.as_deref()
+                && let Some(result) =
+                    backfill_responses(transaction, source, change, session, timezone, cancel)?
+            {
+                return Ok(result);
+            }
+            // Inspect only sanitized records before replacing an existing JSONL.
+            // A restored transcript may have the same name and byte length but
+            // no usage notifications, even after the old detail rows expired.
+            let mut staged = None;
+            let mut preserve = false;
+            if change.action == ChangeAction::Replay
+                && (change.source_key.starts_with("jsonl:")
+                    || change.source_key.starts_with("claude:"))
+                && let Some(session) = previous_session.as_deref()
+            {
+                let mut records = Vec::new();
+                let mut outcome = source
+                    .stream(
+                        change,
+                        &mut |record| {
+                            records.push(record);
+                            Ok(())
+                        },
+                        cancel,
+                    )
+                    .map_err(|error| ingest_stage("stream", error))?;
+                if outcome.cancelled {
+                    return Ok(FileApplyResult {
+                        cancelled: true,
+                        bytes_read: outcome.bytes_read,
+                        ..empty_apply_result(change)
+                    });
+                }
+                if let Some((through, ordinal)) =
+                    protected_history(transaction, change, session, &records)?
+                {
+                    preserve = true;
+                    outcome.cursor.codex_usage.protected_history = true;
+                    outcome.cursor.relevant_event_ordinal =
+                        outcome.cursor.relevant_event_ordinal.max(ordinal);
+                    // Keep the original window intact. A genuinely new suffix is still useful.
+                    records.retain(|record| match record {
+                        ParsedRecord::Usage(e) => e.occurred_at_ms > through,
+                        ParsedRecord::Tool(e) => e.occurred_at_ms > through,
+                        ParsedRecord::FirstTokenLatency(e) => e.occurred_at_ms > through,
+                        _ => false,
+                    });
+                    outcome.records_emitted = records.len() as u64;
+                }
+                staged = Some((outcome, records));
+            }
             let source_file_id = upsert_source_file(transaction, change, "indexing")
                 .map_err(|error| ingest_stage("upsert_source", error))?;
 
@@ -239,7 +298,39 @@ impl UsageStore {
                 return Ok(empty_apply_result(change));
             }
 
-            if change.action == ChangeAction::Replay
+            if preserve
+                && let Some((outcome, records)) = &staged
+                && records.is_empty()
+            {
+                mark_source_ready(
+                    transaction,
+                    source_file_id,
+                    change,
+                    &outcome.cursor,
+                    previous_session.as_deref(),
+                )?;
+                return Ok(FileApplyResult {
+                    session_id: previous_session,
+                    bytes_read: outcome.bytes_read,
+                    parse_failures: outcome.parse_failures,
+                    incomplete_tail: outcome.incomplete_tail,
+                    ..empty_apply_result(change)
+                });
+            }
+            let action = if preserve {
+                ChangeAction::Append
+            } else {
+                change.action
+            };
+            let mut retained = if let Some(session) = previous_session
+                .as_deref()
+                .filter(|_| action == ChangeAction::Append)
+            {
+                retained_history(transaction, session)?
+            } else {
+                None
+            };
+            if action == ChangeAction::Replay
                 && matches!(
                     change.kind,
                     SourceKind::Session | SourceKind::ArchivedSession
@@ -258,15 +349,30 @@ impl UsageStore {
                     .or_else(|| change.session_id.clone()),
             )
             .map_err(|error| ingest_stage("load_context", error))?;
-            let mut outcome = source
-                .stream(
-                    change,
-                    &mut |record| {
-                        write_record(transaction, change, &mut context, record, pricing, timezone)
-                    },
-                    cancel,
-                )
-                .map_err(|error| ingest_stage("stream", error))?;
+            let mut check_new_segment = previous_session.is_none()
+                && matches!(
+                    change.kind,
+                    SourceKind::Session | SourceKind::ArchivedSession
+                );
+            let mut write = |record| {
+                // Edits can create a new file for an existing session. Its owner
+                // first becomes known from the header, before any event is inserted.
+                if check_new_segment && let ParsedRecord::SessionMetadata(metadata) = &record {
+                    check_new_segment = false;
+                    retained = retained_history(transaction, &metadata.session_id)?;
+                }
+                write_record(transaction, change, &mut context, record, pricing, timezone)
+            };
+            let mut outcome = if let Some((outcome, records)) = staged {
+                for record in records {
+                    write(record)?;
+                }
+                outcome
+            } else {
+                source
+                    .stream(change, &mut write, cancel)
+                    .map_err(|error| ingest_stage("stream", error))?
+            };
             outcome.cursor.current_model_raw = outcome
                 .cursor
                 .current_model_raw
@@ -305,7 +411,12 @@ impl UsageStore {
             )
             .map_err(|error| ingest_stage("mark_ready", error))?;
             if let Some(session_id) = session_id.as_deref() {
-                rebuild_session_model_segments(transaction, session_id)
+                let action = if retained.is_some() {
+                    ChangeAction::Append
+                } else {
+                    action
+                };
+                write_model_segments(transaction, session_id, retained.map(|r| r.usage))
                     .map_err(|error| ingest_stage("model_segments", error))?;
                 let user_waits = stored_user_waits(transaction, session_id, None)?;
                 rebuild_open_task_activity(transaction, session_id, timezone, &user_waits)
@@ -313,7 +424,7 @@ impl UsageStore {
                 rebuild_fallback_activity(
                     transaction,
                     session_id,
-                    change.action,
+                    action,
                     idle_gap_ms,
                     timezone,
                     &user_waits,
@@ -321,7 +432,7 @@ impl UsageStore {
                 .map_err(|error| ingest_stage("fallback_activity", error))?;
                 recompute_session_summary(transaction, session_id, &outcome)
                     .map_err(|error| ingest_stage("session_summary", error))?;
-                rebuild_session_daily(transaction, session_id, change.action, timezone)
+                write_session_daily(transaction, session_id, action, timezone, retained)
                     .map_err(|error| ingest_stage("session_daily", error))?;
             }
             let displaced_session_id = (change.action == ChangeAction::Replay)
@@ -476,6 +587,252 @@ fn empty_apply_result(change: &SourceChange) -> FileApplyResult {
     }
 }
 
+// A version-only refresh must not rebuild usage, activity, prices or expired
+// summaries. Match the original event and source, including protected rollouts.
+fn backfill_responses(
+    tx: &Transaction<'_>,
+    source: &dyn CodexSource,
+    change: &SourceChange,
+    session: &str,
+    timezone: Tz,
+    cancel: &AtomicBool,
+) -> AppResult<Option<FileApplyResult>> {
+    let old = tx
+        .query_row(
+            "SELECT id,codex_usage_json FROM source_files
+         WHERE source_key=?1 AND response_backfill=1 AND file_size=?2 AND mtime_ns=?3
+           AND prefix_hash=?4 AND relative_path=?5 AND status='ready' AND safe_offset=file_size",
+            params![
+                change.source_key,
+                to_i64(change.file_size),
+                u128_to_i64(change.mtime_ns),
+                change.prefix_hash,
+                change.relative_path
+            ],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()?;
+    let Some((id, encoded)) = old else {
+        return Ok(None);
+    };
+    // A pruned, single-source session can be matched to its permanent daily
+    // totals. Shared summaries cannot establish ownership of missing events.
+    let expired_zone: Option<String> = tx
+        .query_row(
+            "SELECT MIN(timezone_id) FROM session_daily_usage WHERE session_id=?1
+         HAVING COUNT(DISTINCT timezone_id)=1
+           AND (SELECT COUNT(*) FROM source_files WHERE session_id=?1)=1
+           AND NOT EXISTS (SELECT 1 FROM usage_events WHERE session_id=?1)
+           AND SUM(output_tokens)>0",
+            [session],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let expired_zone = expired_zone.and_then(|zone| zone.parse::<Tz>().ok());
+    let mut expired = std::collections::BTreeMap::new();
+    let mut update = tx.prepare_cached(
+        "UPDATE usage_events SET response_end_ms=?1, response_ms=?2, response_estimated=?3
+         WHERE event_key=?4 AND session_id=?5 AND source_file_id=?6 AND model_raw=?7
+            AND model_provider=?8 AND output_tokens=?9 AND occurred_at_ms=?10
+            AND response_ms IS NULL RETURNING timezone_id",
+    )?;
+    let mut matched = 0;
+    let result = source.stream(
+        change,
+        &mut |record| {
+            if let ParsedRecord::Usage(mut event) = record
+                && !is_statistics_excluded_model(&event.model_raw)
+            {
+                event.model_raw = canonical_model_name(&event.model_raw);
+                if expired_zone.is_some() {
+                    expired.entry(usage_key(change, &event)).or_insert(event);
+                    return Ok(());
+                }
+                let Some(t) = &event.response else {
+                    return Ok(());
+                };
+                let zone = update
+                    .query_row(
+                        params![
+                            t.end_ms,
+                            t.duration_ms,
+                            t.estimated,
+                            usage_key(change, &event),
+                            session,
+                            id,
+                            event.model_raw,
+                            event.model_provider,
+                            to_i64(event.output_tokens),
+                            event.occurred_at_ms
+                        ],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()?;
+                if let Some(zone) = zone {
+                    let tz = zone.parse::<Tz>().unwrap_or(timezone);
+                    add_response(
+                        tx,
+                        session,
+                        id,
+                        &event,
+                        &day_context(event.occurred_at_ms, tz)?,
+                        tz,
+                    )?;
+                    matched += 1;
+                }
+            }
+            Ok(())
+        },
+        cancel,
+    )?;
+    if result.cancelled {
+        return Err(AppError::new("sync_cancelled", "同步已取消"));
+    }
+    if let Some(tz) = expired_zone {
+        let mut sums = std::collections::BTreeMap::new();
+        for event in expired.values() {
+            let key = (
+                date_at(event.occurred_at_ms, tz)?,
+                event.model_provider.clone(),
+                event.model_raw.clone(),
+            );
+            *sums.entry(key).or_insert(0_i64) += to_i64(event.output_tokens);
+        }
+        let ledger = tx.prepare(
+            "SELECT local_date,model_provider,model_raw,SUM(output_tokens) FROM session_daily_usage
+             WHERE session_id=?1 GROUP BY 1,2,3 HAVING SUM(output_tokens)>0")?
+            .query_map([session], |r| Ok(((r.get(0)?,r.get(1)?,r.get(2)?),r.get(3)?)))?
+            .collect::<Result<std::collections::BTreeMap<_,i64>,_>>()?;
+        sums.retain(|_, n| *n > 0);
+        if sums == ledger && result.parse_failures == 0 && !result.incomplete_tail {
+            for event in expired.values().filter(|event| event.response.is_some()) {
+                add_response(
+                    tx,
+                    session,
+                    id,
+                    event,
+                    &day_context(event.occurred_at_ms, tz)?,
+                    tz,
+                )?;
+                matched += 1;
+            }
+        }
+    }
+    let mut prior: crate::source::CodexUsageCursor =
+        serde_json::from_str(&encoded).map_err(|_| AppError::database())?;
+    prior.copy_response_state(result.cursor.codex_usage);
+    tx.execute("UPDATE source_files SET response_backfill=0, parser_version=?1, codex_usage_json=?2 WHERE id=?3",
+        params![PARSER_VERSION,serde_json::to_string(&prior).map_err(|_| AppError::database())?,id])?;
+    Ok(Some(FileApplyResult {
+        session_id: Some(session.to_owned()),
+        bytes_read: result.bytes_read,
+        records_written: matched,
+        parse_failures: result.parse_failures,
+        incomplete_tail: result.incomplete_tail,
+        ..empty_apply_result(change)
+    }))
+}
+
+/// Return the end of the preserved accounting window for a partial replacement.
+/// A parser upgrade of the same complete file may legitimately lower its total.
+fn protected_history(
+    transaction: &Transaction<'_>,
+    change: &SourceChange,
+    session: &str,
+    records: &[ParsedRecord],
+) -> AppResult<Option<(i64, u64)>> {
+    if records
+        .iter()
+        .any(|record| matches!(record, ParsedRecord::SessionMetadata(m) if m.session_id != session))
+    {
+        // A previously misattributed fork must be allowed to move to its owner.
+        return Ok(None);
+    }
+    let prior = transaction.query_row(
+        "SELECT f.file_size,f.prefix_hash,f.status,f.codex_usage_json,f.relevant_event_ordinal,
+                s.total_tokens, s.ended_at_ms,
+                (SELECT MIN(occurred_at_ms) FROM usage_events WHERE source_file_id=f.id),
+                (SELECT MAX(occurred_at_ms) FROM usage_events WHERE source_file_id=f.id),
+                (SELECT COUNT(*) FROM usage_events WHERE source_file_id=f.id),
+                (SELECT COUNT(*) FROM source_files WHERE session_id=f.session_id),
+                (SELECT COALESCE(SUM(total_tokens),0) FROM usage_events WHERE session_id=f.session_id)
+         FROM source_files f JOIN sessions s ON s.id=f.session_id WHERE f.source_key=?1",
+        [&change.source_key], |row| Ok((
+            row.get::<_,i64>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,
+            row.get::<_,String>(3)?, row.get::<_,i64>(4)?, row.get::<_,i64>(5)?,
+            row.get::<_,Option<i64>>(6)?,row.get::<_,Option<i64>>(7)?,
+            row.get::<_,Option<i64>>(8)?,row.get::<_,i64>(9)?,row.get::<_,i64>(10)?,row.get::<_,i64>(11)?
+        ))).optional()?;
+    let Some((
+        size,
+        prefix,
+        status,
+        encoded,
+        ordinal,
+        total,
+        ended,
+        first,
+        last,
+        count,
+        files,
+        detail,
+    )) = prior
+    else {
+        return Ok(None);
+    };
+    let prior_cursor =
+        serde_json::from_str::<crate::source::CodexUsageCursor>(&encoded).unwrap_or_default();
+    let mut times = records.iter().filter_map(|r| match r {
+        ParsedRecord::Usage(event) => Some(event.occurred_at_ms),
+        _ => None,
+    });
+    let earliest = times.clone().min();
+    let latest = times.clone().max();
+    // A shorter but otherwise intact original can be an intentional rollback.
+    let replaced = status == "missing" || change.prefix_hash != prefix;
+    let incomplete = first.zip(earliest).is_some_and(|(a, b)| b > a)
+        || last.zip(latest).is_some_and(|(a, b)| b < a)
+        || (times.by_ref().count() as i64) < count;
+    let pruned = total > detail;
+    let keep = prior_cursor.protected_history
+        || (earliest.is_none() && (total > 0 || status == "missing"))
+        || (replaced && incomplete)
+        || (pruned && (files > 1 || replaced || to_i64(change.file_size) < size));
+    Ok(keep.then_some((last.or(ended).unwrap_or(i64::MIN), nonnegative_u64(ordinal))))
+}
+
+#[derive(Clone, Copy)]
+struct RetainedHistory {
+    usage: i64,
+    tools: i64,
+}
+
+/// Once event retention has run, rebuilding an entire session from the
+/// remaining rows would erase its early days. Only fold in newly inserted IDs.
+fn retained_history(
+    transaction: &Transaction<'_>,
+    session: &str,
+) -> AppResult<Option<RetainedHistory>> {
+    transaction
+        .query_row(
+            "SELECT COALESCE((SELECT MAX(id) FROM usage_events),0),
+                COALESCE((SELECT MAX(id) FROM tool_events),0)
+         WHERE (SELECT COALESCE(SUM(total_tokens),0) FROM session_daily_usage WHERE session_id=?1)
+               > (SELECT COALESCE(SUM(total_tokens),0) FROM usage_events WHERE session_id=?1)
+            OR (SELECT COALESCE(SUM(call_count),0) FROM session_daily_tool WHERE session_id=?1)
+               > (SELECT COUNT(*) FROM tool_events WHERE session_id=?1)",
+            [session],
+            |row| {
+                Ok(RetainedHistory {
+                    usage: row.get(0)?,
+                    tools: row.get(1)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(AppError::from)
+}
+
 fn upsert_source_file(
     transaction: &Transaction<'_>,
     change: &SourceChange,
@@ -501,7 +858,7 @@ fn upsert_source_file(
                 file_size = excluded.file_size,
                 mtime_ns = excluded.mtime_ns,
                 prefix_hash = excluded.prefix_hash,
-                parser_version = excluded.parser_version,
+                parser_version = excluded.parser_version, response_backfill = 0,
                 status = excluded.status,
                 last_seen_at_ms = excluded.last_seen_at_ms
              RETURNING id",
@@ -556,7 +913,7 @@ fn mark_source_ready(
             open_task_started_at_ms = ?19, logs_rowid_watermark = ?20, parser_version = ?21,
             contains_embedded_history = ?22,
             status = 'ready', last_error_code = NULL, last_seen_at_ms = ?23,
-            user_wait_timing_json = ?24, first_token_context_json = ?25
+            user_wait_timing_json = ?24, first_token_context_json = ?25, codex_usage_json = ?26
          WHERE id = ?1",
         params![
             source_file_id,
@@ -584,6 +941,7 @@ fn mark_source_ready(
             now_ms(),
             serde_json::to_string(&cursor.user_wait_timing).map_err(|_| AppError::database())?,
             serde_json::to_string(&cursor.first_token_context).map_err(|_| AppError::database())?,
+            serde_json::to_string(&cursor.codex_usage).map_err(|_| AppError::database())?,
         ],
     )?;
     Ok(())
@@ -594,6 +952,10 @@ fn clear_file_derivatives(
     source_file_id: i64,
     session_id: Option<&str>,
 ) -> AppResult<()> {
+    transaction.execute(
+        "DELETE FROM session_daily_responses WHERE source_file_id = ?1",
+        [source_file_id],
+    )?;
     transaction.execute(
         "DELETE FROM session_turn_latencies WHERE source_file_id = ?1",
         [source_file_id],
@@ -612,8 +974,9 @@ fn clear_file_derivatives(
             [session_id],
         )?;
         transaction.execute(
-            "DELETE FROM activity_segments WHERE session_id = ?1",
-            [session_id],
+            "DELETE FROM activity_segments WHERE session_id = ?1
+                AND (source_file_id = ?2 OR source_file_id IS NULL)",
+            params![session_id, source_file_id],
         )?;
         transaction.execute(
             "DELETE FROM session_daily_usage WHERE session_id = ?1",
@@ -1079,11 +1442,8 @@ fn apply_usage_event(
         }
         PriceQuote::Unpriced => (None, None, event.pricing_model_id.clone(), false),
     };
-    let event_key = event
-        .native_event_id
-        .as_ref()
-        .map(|id| blake3::hash(id.as_bytes()).to_hex().to_string())
-        .unwrap_or_else(|| format!("{}:usage:{}", change.source_key, event.event_ordinal));
+    let event_key = usage_key(change, &event);
+    let response = event.response.as_ref();
     let inserted = transaction.execute(
         "INSERT OR IGNORE INTO usage_events (
             event_key, source_file_id, session_id, byte_offset, event_ordinal,
@@ -1091,10 +1451,11 @@ fn apply_usage_event(
             model_provider, model_raw, pricing_model_id, input_tokens,
             fresh_input_tokens, cached_input_tokens, output_tokens, reasoning_tokens,
             total_tokens, estimated_cost_microusd, pricing_revision, integrity_status,
-            cache_write_tokens, cache_write_1h_tokens, reported_cost_microusd, timed_output_tokens
+            cache_write_tokens, cache_write_1h_tokens, reported_cost_microusd, timed_output_tokens,
+            response_end_ms, response_ms, response_estimated
          ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
-            NULLIF(?13, ''), ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, 'complete', ?22, ?23, ?24, ?25
+            NULLIF(?13, ''), ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, 'complete', ?22, ?23, ?24, ?25, ?26, ?27, ?28
          )",
         params![
             event_key,
@@ -1122,12 +1483,97 @@ fn apply_usage_event(
             to_i64(event.cache_write_1h_tokens),
             event.reported_cost_microusd,
             event.timed_output_tokens.map(to_i64),
+            response.map(|r| r.end_ms),
+            response.map(|r| r.duration_ms),
+            response.map(|r| r.estimated),
         ],
     )?;
-    if inserted == 0 {
-        return Ok(());
+    if inserted != 0 {
+        add_response(
+            transaction,
+            session_id,
+            context.source_file_id,
+            &event,
+            &day,
+            timezone,
+        )?;
     }
     Ok(())
+}
+
+fn usage_key(change: &SourceChange, event: &UsageEvent) -> String {
+    event
+        .native_event_id
+        .as_ref()
+        .map(|id| blake3::hash(id.as_bytes()).to_hex().to_string())
+        .unwrap_or_else(|| format!("{}:usage:{}", change.source_key, event.event_ordinal))
+}
+
+fn add_response(
+    tx: &Transaction<'_>,
+    session: &str,
+    source_id: i64,
+    event: &UsageEvent,
+    usage_day: &DayContext,
+    tz: Tz,
+) -> AppResult<()> {
+    let Some(timing) = &event.response else {
+        return Ok(());
+    };
+    let output = to_i64(event.output_tokens);
+    let end_day = date_at(timing.end_ms, tz)?;
+    let mut insert = tx.prepare_cached(
+        "INSERT INTO session_daily_responses (
+            session_id, source_file_id, local_date, timezone_id, model_provider, model_raw,
+            measured_output, response_ms, sample_count, estimated_count, output_shift
+         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+         ON CONFLICT DO UPDATE SET measured_output=measured_output+excluded.measured_output,
+            response_ms=response_ms+excluded.response_ms,
+            sample_count=sample_count+excluded.sample_count,
+            estimated_count=estimated_count+excluded.estimated_count,
+            output_shift=output_shift+excluded.output_shift",
+    )?;
+    let shift = if end_day == usage_day.local_date {
+        0
+    } else {
+        output
+    };
+    insert.execute(params![
+        session,
+        source_id,
+        end_day,
+        tz.name(),
+        event.model_provider,
+        event.model_raw,
+        output,
+        timing.duration_ms,
+        1,
+        timing.estimated,
+        shift
+    ])?;
+    if shift != 0 {
+        // Keep billed output and activity on their original dates.
+        insert.execute(params![
+            session,
+            source_id,
+            usage_day.local_date,
+            tz.name(),
+            event.model_provider,
+            event.model_raw,
+            0,
+            0,
+            0,
+            0,
+            -shift
+        ])?;
+    }
+    Ok(())
+}
+
+fn date_at(time: i64, timezone: Tz) -> AppResult<String> {
+    DateTime::<Utc>::from_timestamp_millis(time)
+        .map(|t| t.with_timezone(&timezone).date_naive().to_string())
+        .ok_or_else(|| AppError::new("invalid_timestamp", "时间戳超出支持范围"))
 }
 
 #[derive(Debug)]
@@ -1188,9 +1634,17 @@ impl ModelSegmentAccumulator {
 /// Codex session can span several JSONL files whose local event ordinals
 /// overlap, so incrementally updating the session's latest segment can attach
 /// one source's model usage to another source's model change.
-fn rebuild_session_model_segments(
+pub(super) fn rebuild_session_model_segments(
     transaction: &Transaction<'_>,
     session_id: &str,
+) -> AppResult<()> {
+    write_model_segments(transaction, session_id, None)
+}
+
+fn write_model_segments(
+    transaction: &Transaction<'_>,
+    session_id: &str,
+    after: Option<i64>,
 ) -> AppResult<()> {
     let mut segments = Vec::new();
     {
@@ -1200,10 +1654,10 @@ fn rebuild_session_model_segments(
                     output_tokens, reasoning_tokens, estimated_cost_microusd,
                     cache_write_tokens, cache_write_1h_tokens, reported_cost_microusd
              FROM usage_events
-             WHERE session_id = ?1 AND LOWER(TRIM(model_raw)) <> 'codex-auto-review'
+             WHERE session_id = ?1 AND id > ?2 AND LOWER(TRIM(model_raw)) <> 'codex-auto-review'
              ORDER BY source_file_id, event_ordinal, id",
         )?;
-        let rows = statement.query_map([session_id], |row| {
+        let rows = statement.query_map(params![session_id, after.unwrap_or(0)], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, i64>(1)?,
@@ -1295,10 +1749,16 @@ fn rebuild_session_model_segments(
             segment.source_file_id,
         )
     });
-    transaction.execute(
-        "DELETE FROM session_model_segments WHERE session_id = ?1",
-        [session_id],
-    )?;
+    let first_index = if after.is_some() {
+        transaction.query_row("SELECT COALESCE(MAX(segment_index)+1,0) FROM session_model_segments WHERE session_id=?1",
+            [session_id], |row| row.get::<_,i64>(0))?
+    } else {
+        transaction.execute(
+            "DELETE FROM session_model_segments WHERE session_id = ?1",
+            [session_id],
+        )?;
+        0
+    };
     for (segment_index, segment) in segments.into_iter().enumerate() {
         transaction.execute(
             "INSERT INTO session_model_segments (
@@ -1310,7 +1770,7 @@ fn rebuild_session_model_segments(
                        ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 session_id,
-                segment_index as i64,
+                first_index + segment_index as i64,
                 segment.started_at_ms,
                 segment.ended_at_ms,
                 segment.model_provider,
@@ -1344,8 +1804,9 @@ fn apply_activity_segment(
         "INSERT OR IGNORE INTO activity_segments (
             session_id, segment_index, started_at_ms, ended_at_ms, active_ms,
             method, is_estimate, local_date, timezone_id, model_provider,
-            model_raw, pricing_model_id, exclude_from_tps
-         ) VALUES (?1, ?2, ?3, ?4, ?5, 'lifecycle', 0, ?6, ?7, ?8, ?9, ?10, ?11)",
+            model_raw, pricing_model_id, exclude_from_tps, source_file_id
+         ) VALUES (?1, COALESCE((SELECT MAX(segment_index)+1 FROM activity_segments
+                       WHERE session_id=?1 AND method='lifecycle'), ?2), ?3, ?4, ?5, 'lifecycle', 0, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             session_id,
             to_i64(segment.event_ordinal),
@@ -1358,6 +1819,7 @@ fn apply_activity_segment(
             context.model_raw,
             context.pricing_model_id,
             segment.exclude_from_tps,
+            context.source_file_id,
         ],
     )?;
     Ok(())
@@ -1755,7 +2217,26 @@ fn rebuild_session_daily(
     action: ChangeAction,
     timezone: Tz,
 ) -> AppResult<()> {
-    if action == ChangeAction::Replay {
+    write_session_daily(transaction, session_id, action, timezone, None)
+}
+
+fn write_session_daily(
+    transaction: &Transaction<'_>,
+    session_id: &str,
+    action: ChangeAction,
+    timezone: Tz,
+    retained: Option<RetainedHistory>,
+) -> AppResult<()> {
+    if retained.is_some() {
+        transaction.execute(
+            "DELETE FROM session_daily_usage WHERE session_id=?1 AND total_tokens=0",
+            [session_id],
+        )?;
+        transaction.execute(
+            "UPDATE session_daily_usage SET active_ms=0, tps_excluded_ms=0 WHERE session_id=?1",
+            [session_id],
+        )?;
+    } else if action == ChangeAction::Replay {
         transaction.execute(
             "DELETE FROM session_daily_usage WHERE session_id = ?1",
             [session_id],
@@ -1805,10 +2286,27 @@ fn rebuild_session_daily(
                          THEN 1 ELSE 0 END),
                 MAX(e.occurred_at_ms), SUM(e.cache_write_tokens), SUM(e.cache_write_1h_tokens), SUM(e.reported_cost_microusd), SUM(e.timed_output_tokens)
          FROM usage_events e JOIN sessions s ON s.id = e.session_id
-         WHERE e.session_id = ?1 AND LOWER(TRIM(e.model_raw)) <> 'codex-auto-review'
+         WHERE e.session_id = ?1 AND e.id > ?2 AND LOWER(TRIM(e.model_raw)) <> 'codex-auto-review'
          GROUP BY e.session_id, e.local_date, e.timezone_id, s.workspace_id,
-                  e.model_provider, e.model_raw, e.pricing_model_id, s.archived",
-        [session_id],
+                  e.model_provider, e.model_raw, e.pricing_model_id, s.archived
+         ON CONFLICT(session_id, local_date, timezone_id, model_provider, model_raw, pricing_model_id, archived)
+         DO UPDATE SET input_tokens=input_tokens+excluded.input_tokens,
+            fresh_input_tokens=fresh_input_tokens+excluded.fresh_input_tokens,
+            cached_input_tokens=cached_input_tokens+excluded.cached_input_tokens,
+            output_tokens=output_tokens+excluded.output_tokens,
+            reasoning_tokens=reasoning_tokens+excluded.reasoning_tokens,
+            total_tokens=total_tokens+excluded.total_tokens,
+            priced_cost_microusd=priced_cost_microusd+excluded.priced_cost_microusd,
+            priced_event_count=priced_event_count+excluded.priced_event_count,
+            unpriced_event_count=unpriced_event_count+excluded.unpriced_event_count,
+            last_activity_at_ms=MAX(last_activity_at_ms,excluded.last_activity_at_ms),
+            cache_write_tokens=cache_write_tokens+excluded.cache_write_tokens,
+            cache_write_1h_tokens=cache_write_1h_tokens+excluded.cache_write_1h_tokens,
+            reported_cost_microusd=CASE WHEN reported_cost_microusd IS NOT NULL OR excluded.reported_cost_microusd IS NOT NULL
+                THEN COALESCE(reported_cost_microusd,0)+COALESCE(excluded.reported_cost_microusd,0) END,
+            timed_output_tokens=CASE WHEN timed_output_tokens IS NOT NULL OR excluded.timed_output_tokens IS NOT NULL
+                THEN COALESCE(timed_output_tokens,0)+COALESCE(excluded.timed_output_tokens,0) END",
+        params![session_id,retained.map_or(0,|r|r.usage)],
     )?;
 
     let session_scope = transaction.query_row(
@@ -1884,10 +2382,12 @@ fn rebuild_session_daily(
                 s.workspace_id, s.archived, e.tool_name, e.category,
                 e.operation_kind, COUNT(*), MAX(e.occurred_at_ms)
          FROM tool_events e JOIN sessions s ON s.id = e.session_id
-         WHERE e.session_id = ?1
+         WHERE e.session_id = ?1 AND e.id > ?2
          GROUP BY e.session_id, e.local_date, e.timezone_id, s.workspace_id,
-                  s.archived, e.tool_name, e.category, e.operation_kind",
-        [session_id],
+                  s.archived, e.tool_name, e.category, e.operation_kind
+         ON CONFLICT DO UPDATE SET call_count=call_count+excluded.call_count,
+            last_activity_at_ms=MAX(last_activity_at_ms,excluded.last_activity_at_ms)",
+        params![session_id, retained.map_or(0, |r| r.tools)],
     )?;
     Ok(())
 }
@@ -2498,7 +2998,9 @@ mod tests {
             .unwrap();
         let session = query.session_detail("first-open").unwrap().session;
         assert_eq!(session.active_ms, 20000);
-        assert_eq!(session.tokens_per_second, Some(5.0));
+        // Appending progress alone cannot slow an already measured response.
+        assert_eq!(session.tokens_per_second, Some(10.0));
+        assert_eq!(session.tps_timing.duration_ms, 10000);
     }
 
     #[test]
@@ -3735,6 +4237,309 @@ mod tests {
             persisted.extend(std::fs::read(wal_path).unwrap());
         }
         assert!(!String::from_utf8_lossy(&persisted).contains(SENSITIVE));
+    }
+
+    fn apply_fixture(store: &UsageStore, source: &FsCodexSource) -> Vec<FileApplyResult> {
+        let plan = source.plan(&store.source_checkpoints().unwrap()).unwrap();
+        plan.changes
+            .iter()
+            .map(|change| {
+                store
+                    .apply_source_change(
+                        source,
+                        change,
+                        &PricingCatalog::default(),
+                        chrono_tz::UTC,
+                        30 * 60_000,
+                        &AtomicBool::new(false),
+                    )
+                    .unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn codex_tps_pairs_each_model_with_its_own_response_not_the_turn_or_tool() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("sessions");
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("rollout-speed.jsonl");
+        let source = FsCodexSource::new(root.path());
+        let store = Arc::new(UsageStore::open_in_memory().unwrap());
+        let query = crate::query::UsageQuery::new(store.clone(), chrono_tz::UTC);
+        let usage = |sec: u32, model: &str, id: &str, n: i64| {
+            json!({
+                "timestamp":format!("2026-07-10T01:00:{sec:02}Z"), "type":"token_usage_record",
+                "payload":{"thread_id":"speed","response_id":id,"model":model,
+                    "usage":{"input_tokens":100,"output_tokens":n}}
+            })
+        };
+        let first = [
+            json!({"timestamp":"2026-07-10T01:00:00Z","type":"session_meta","payload":{"id":"speed","cwd":"C:/work"}}),
+            usage(1,"gpt-5.6-sol","untimed",900),
+            json!({"timestamp":"2026-07-10T01:00:02Z","type":"event_msg","payload":{"type":"task_started","turn_id":"t"}}),
+            json!({"timestamp":"2026-07-10T01:00:04Z","type":"response_item","payload":{"type":"function_call","name":"shell","call_id":"x"}}),
+            usage(5,"gpt-5.6-sol","r1",100),
+            usage(6,"gpt-5.6-sol","r1",100),
+            json!({"timestamp":"2026-07-10T01:00:40Z","type":"response_item","payload":{"type":"function_call_output","call_id":"x"}}),
+        ].into_iter().map(json_line).collect::<Vec<_>>().join("\n")+"\n";
+        std::fs::write(&path, first).unwrap();
+        apply_fixture(&store, &source);
+        let tail = [
+            usage(45,"gpt-6-luna","r2",125),
+            json!({"timestamp":"2026-07-10T01:00:52Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"t","duration_ms":50000}}),
+        ].into_iter().map(json_line).collect::<Vec<_>>().join("\n")+"\n";
+        OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(tail.as_bytes())
+            .unwrap();
+        apply_fixture(&store, &source);
+        let session = query.session_detail("speed").unwrap().session;
+        assert_eq!(session.active_ms, 50000);
+        assert_eq!(session.output_tokens, 1125);
+        assert_eq!(session.tps_timing.measured_output, 225);
+        assert_eq!(session.tps_timing.duration_ms, 7000);
+        assert_eq!(session.tps_timing.estimated_count, 2);
+        assert_eq!(session.tps_timing.coverage, Some(0.2));
+        assert_eq!(session.tokens_per_second, Some(225.0 / 7.0));
+        let request =
+            serde_json::from_value(json!({"filters":{"range":{"preset":"all"}}})).unwrap();
+        let models = query.models(&request).unwrap();
+        let a = models
+            .items
+            .iter()
+            .find(|m| m.model == "gpt-5.6-sol")
+            .unwrap();
+        let b = models
+            .items
+            .iter()
+            .find(|m| m.model == "gpt-6-luna")
+            .unwrap();
+        assert_eq!(a.average_tokens_per_second, Some(50.0));
+        assert_eq!(a.tps_timing.coverage, Some(0.1));
+        assert_eq!(b.average_tokens_per_second, Some(25.0));
+        assert_eq!(b.tps_timing.coverage, Some(1.0));
+        assert!(apply_fixture(&store, &source).is_empty());
+    }
+
+    #[test]
+    fn response_backfill_preserves_activity_and_requires_matching_historical_output() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("sessions");
+        std::fs::create_dir(&folder).unwrap();
+        let source = FsCodexSource::new(root.path());
+        let store = Arc::new(UsageStore::open_in_memory().unwrap());
+        let query = crate::query::UsageQuery::new(store.clone(), chrono_tz::UTC);
+        let body = [
+            json!({"timestamp":"2026-07-10T01:00:00Z","type":"session_meta","payload":{"id":"historical","cwd":"C:/work"}}),
+            json!({"timestamp":"2026-07-10T01:00:00Z","type":"event_msg","payload":{"type":"task_started"}}),
+            json!({"timestamp":"2026-07-10T01:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"model":"gpt-5.6-sol","input_tokens":10,"output_tokens":80}}}}),
+            json!({"timestamp":"2026-07-10T01:00:10Z","type":"event_msg","payload":{"type":"task_complete"}}),
+        ].into_iter().map(json_line).collect::<Vec<_>>().join("\n")+"\n";
+        std::fs::write(folder.join("rollout-history.jsonl"), body).unwrap();
+        apply_fixture(&store, &source);
+        for mode in ["detail", "expired", "mismatch"] {
+            store.with_writer(|tx| {
+                tx.execute_batch("DELETE FROM session_daily_responses;
+                    UPDATE source_files SET parser_version=12,response_backfill=1;
+                    UPDATE usage_events SET response_end_ms=NULL,response_ms=NULL,response_estimated=NULL;
+                    UPDATE sessions SET active_ms=23;")?;
+                if mode!="detail" { tx.execute("DELETE FROM usage_events",[])?; }
+                if mode=="mismatch" { tx.execute("UPDATE session_daily_usage SET output_tokens=81",[])?; }
+                Ok(())
+            }).unwrap();
+            let prior = query.session_detail("historical").unwrap().session;
+            assert_eq!(prior.tokens_per_second, None);
+            assert_eq!(prior.tps_timing.coverage, Some(0.0));
+            apply_fixture(&store, &source);
+            assert!(apply_fixture(&store, &source).is_empty());
+            let row = query.session_detail("historical").unwrap().session;
+            assert_eq!(row.active_ms, 23);
+            assert_eq!(row.output_tokens, 80);
+            assert_eq!(row.tokens_per_second, (mode != "mismatch").then_some(40.0));
+        }
+    }
+
+    fn fixture_totals(store: &UsageStore, id: &str) -> (i64, i64, i64, i64) {
+        store.with_reader(|db| Ok(db.query_row("SELECT total_tokens,
+            (SELECT COALESCE(SUM(total_tokens),0) FROM session_daily_usage WHERE session_id=?1),
+            (SELECT COALESCE(SUM(input_tokens+output_tokens),0) FROM session_model_segments WHERE session_id=?1),
+            (SELECT COALESCE(SUM(call_count),0) FROM session_daily_tool WHERE session_id=?1)
+            FROM sessions WHERE id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?)).unwrap()
+    }
+
+    #[test]
+    fn new_segment_of_a_retired_session_keeps_its_older_days() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("sessions");
+        std::fs::create_dir(&folder).unwrap();
+        let store = UsageStore::open_in_memory().unwrap();
+        let source = FsCodexSource::new(dir.path());
+        std::fs::write(
+            folder.join("rollout-main.jsonl"),
+            session_with_model_usage("gpt-5.6-sol", 100, 40, 20),
+        )
+        .unwrap();
+        apply_fixture(&store, &source);
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-01T00:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+        store
+            .rebuild_rollups_and_prune(now, 90, chrono_tz::UTC)
+            .unwrap();
+        std::fs::write(
+            folder.join("rollout-edit.jsonl"),
+            session_with_model_usage("gpt-6-sol", 200, 50, 60).replace("2026-07-10", "2026-12-02"),
+        )
+        .unwrap();
+        assert_eq!(apply_fixture(&store, &source).len(), 1);
+        assert_eq!(fixture_totals(&store, "shared-session"), (380, 380, 380, 0));
+        assert!(apply_fixture(&store, &source).is_empty());
+    }
+
+    #[test]
+    fn restored_text_cannot_erase_usage_or_tools_even_after_retention_and_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = FsCodexSource::new(dir.path());
+        let db = dir.path().join("history.sqlite3");
+        let folder = dir.path().join("sessions");
+        std::fs::create_dir(&folder).unwrap();
+        let file = folder.join("rollout-test.jsonl");
+        let id = "thread-integration";
+        std::fs::write(&file, synthetic_session("redacted")).unwrap();
+        let store = UsageStore::open(&db).unwrap();
+        apply_fixture(&store, &source);
+        assert_eq!(fixture_totals(&store, id), (120, 120, 120, 2));
+        let retired = chrono::DateTime::parse_from_rfc3339("2026-12-01T00:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+        store
+            .rebuild_rollups_and_prune(retired, 90, chrono_tz::UTC)
+            .unwrap();
+        std::fs::rename(&file, dir.path().join("old-file")).unwrap();
+        assert_eq!(apply_fixture(&store, &source).len(), 1);
+        assert!(apply_fixture(&store, &source).is_empty());
+        let header =
+            json_line(json!({"type":"session_meta","payload":{"id":id,"model":"gpt-6-sol"}}));
+        std::fs::write(&file, format!("{header}\n")).unwrap();
+        apply_fixture(&store, &source);
+        assert_eq!(fixture_totals(&store, id), (120, 120, 120, 2));
+        drop(store);
+        let store = UsageStore::open(&db).unwrap();
+        let native = json!({"type":"token_usage_record","timestamp":"2026-12-02T03:00:00Z",
+            "payload":{"thread_id":id,"response_id":"new-request","model":"gpt-6-sol",
+            "usage":{"input_tokens":50,"cached_input_tokens":20,"cache_write_input_tokens":5,"output_tokens":6,"reasoning_output_tokens":4}}});
+        let mut f = OpenOptions::new().append(true).open(&file).unwrap();
+        writeln!(f, "{native}").unwrap();
+        assert_eq!(apply_fixture(&store, &source).len(), 1);
+        assert_eq!(fixture_totals(&store, id), (176, 176, 176, 2));
+        store
+            .with_writer(|tx| {
+                tx.execute("UPDATE source_files SET parser_version=0", [])?;
+                Ok(())
+            })
+            .unwrap();
+        apply_fixture(&store, &source);
+        assert_eq!(fixture_totals(&store, id), (176, 176, 176, 2));
+    }
+
+    #[test]
+    fn request_identity_and_legacy_report_state_survive_fork_and_append() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = FsCodexSource::new(dir.path());
+        let db = dir.path().join("request-test.sqlite3");
+        let folder = dir.path().join("sessions");
+        std::fs::create_dir(&folder).unwrap();
+        let file = folder.join("fork.jsonl");
+        let mut f = std::fs::File::create(&file).unwrap();
+        let store = UsageStore::open(&db).unwrap();
+        let write_record = |f: &mut std::fs::File, kind: &str, payload: Value| {
+            writeln!(
+                f,
+                "{}",
+                json!({"type":kind,"timestamp":"2026-12-01T00:00:01Z","payload":payload})
+            )
+            .unwrap();
+        };
+        let legacy = |n| {
+            json!({"type":"token_count","info":{
+            "total_token_usage":{"input_tokens":n,"cached_input_tokens":4,"output_tokens":6},
+            "last_token_usage":{"input_tokens":10,"cached_input_tokens":2,"output_tokens":3}}})
+        };
+        let native = |id: &str, owner: &str| {
+            json!({"thread_id":owner,"session_id":"parent","model":"gpt-6.3-astra","response_id":id,
+            "usage":{"input_tokens":10,"cached_input_tokens":3,"cache_write_input_tokens":2,"output_tokens":3,"reasoning_output_tokens":1}})
+        };
+        write_record(
+            &mut f,
+            "session_meta",
+            json!({"id":"child","session_id":"parent","model":"gpt-6-sol"}),
+        );
+        write_record(&mut f, "event_msg", legacy(10));
+        apply_fixture(&store, &source);
+        drop(store);
+        let store = UsageStore::open(&db).unwrap();
+        write_record(&mut f, "event_msg", legacy(10));
+        write_record(&mut f, "event_msg", legacy(20));
+        write_record(&mut f, "session_meta", json!({"id":"parent"}));
+        write_record(&mut f, "token_usage_record", native("copied", "parent"));
+        apply_fixture(&store, &source);
+        assert_eq!(fixture_totals(&store, "child"), (26, 26, 26, 0));
+        write_record(
+            &mut f,
+            "event_msg",
+            json!({"type":"thread_settings_applied","thread_id":"child"}),
+        );
+        write_record(&mut f, "token_usage_record", native("one", "child"));
+        apply_fixture(&store, &source);
+        drop(store);
+        let store = UsageStore::open(&db).unwrap();
+        write_record(&mut f, "event_msg", legacy(30));
+        write_record(&mut f, "token_usage_record", native("one", "child"));
+        write_record(&mut f, "token_usage_record", native("two", "child"));
+        write_record(&mut f, "token_usage_record", native("three", "parent"));
+        write_record(&mut f, "event_msg", legacy(40));
+        apply_fixture(&store, &source);
+        assert_eq!(fixture_totals(&store, "child"), (52, 52, 52, 0));
+        store.with_reader(|db| {
+            let sums:(i64,i64,i64,i64)=db.query_row("SELECT count(*),sum(fresh_input_tokens),sum(cached_input_tokens),sum(cache_write_tokens) FROM usage_events
+                WHERE model_raw='gpt-6.3-astra'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+            assert_eq!(sums,(2,10,6,4));
+            Ok(())
+        }).unwrap();
+    }
+
+    #[test]
+    fn compressed_archive_and_plain_copy_have_one_logical_checkpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("archived_sessions");
+        std::fs::create_dir(&folder).unwrap();
+        let plain = folder.join("test.jsonl");
+        let archive = folder.join("test.jsonl.zst");
+        let body = synthetic_session("redacted");
+        std::fs::write(
+            &archive,
+            zstd::stream::encode_all(body.as_bytes(), 1).unwrap(),
+        )
+        .unwrap();
+        let source = FsCodexSource::new(dir.path());
+        let store = UsageStore::open_in_memory().unwrap();
+        assert_eq!(apply_fixture(&store, &source).len(), 1);
+        assert_eq!(
+            fixture_totals(&store, "thread-integration"),
+            (120, 120, 120, 2)
+        );
+        assert!(apply_fixture(&store, &source).is_empty());
+        std::fs::write(&plain, body).unwrap();
+        assert_eq!(apply_fixture(&store, &source).len(), 1);
+        assert_eq!(store.source_checkpoints().unwrap().len(), 1);
+        assert_eq!(
+            fixture_totals(&store, "thread-integration"),
+            (120, 120, 120, 2)
+        );
+        assert!(apply_fixture(&store, &source).is_empty());
     }
 
     #[test]

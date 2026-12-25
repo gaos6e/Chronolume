@@ -116,6 +116,8 @@ impl Schema {
                     ("completed_at", Some("NULL")),
                     ("duration_ms", Some("NULL")),
                     ("turn_id", Some("NULL")),
+                    ("provider_total_tokens", Some("NULL")),
+                    ("computed_total_tokens", Some("NULL")),
                 ],
             )?,
             tool: optional_table(
@@ -171,6 +173,32 @@ struct Request {
     completed: Option<i64>,
     duration: Option<i64>,
     turn: Option<String>,
+    provider_total: Option<i64>,
+    computed_total: Option<i64>,
+}
+
+impl Request {
+    // Match Z Code's inputSideTokensFromStoredUsage. AI SDK v6 input already
+    // includes cache. Some earlier rows store fresh input and cache separately.
+    fn total_input(&self) -> u64 {
+        let cache = self.cached.saturating_add(self.write);
+        if self.input == 0 {
+            return cache;
+        }
+        let total = self.provider_total.or(self.computed_total).unwrap_or(0);
+        if cache == 0 || total <= 0 {
+            return self.input;
+        }
+        let total = total as u64;
+        let inclusive = self.input.saturating_add(self.output);
+        let separate = inclusive.saturating_add(cache);
+        // The total disambiguates the two formats. A tie keeps inclusive input.
+        if total.abs_diff(separate) < total.abs_diff(inclusive) {
+            self.input.saturating_add(cache)
+        } else {
+            self.input
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -222,6 +250,8 @@ impl Ledger {
                     completed: row.get(11)?,
                     duration: row.get(12)?,
                     turn: row.get(13)?,
+                    provider_total: row.get(14)?,
+                    computed_total: row.get(15)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -375,9 +405,10 @@ pub(super) fn stream(
         if !finished(&request.status) {
             continue;
         }
-        // Input is inclusive of cache buckets; reasoning is a subset of output.
-        let cached = request.cached.min(request.input);
-        let write = request.write.min(request.input - cached);
+        let input = request.total_input();
+        let cached = request.cached.min(input);
+        let write = request.write.min(input - cached);
+        let span = interval(request.started, request.completed, request.duration);
         snapshot.insert(Message {
             id: request.id.clone(),
             timestamp: request.started,
@@ -388,7 +419,7 @@ pub(super) fn stream(
                 .unwrap_or_else(|| "unknown".into()),
             model: request.model.clone(),
             tokens: Some(Tokens {
-                fresh: request.input - cached - write,
+                fresh: input - cached - write,
                 cached,
                 write,
                 output: request.output,
@@ -397,7 +428,10 @@ pub(super) fn stream(
             }),
             reported_cost: None,
             tools: BTreeMap::new(),
-            interval: interval(request.started, request.completed, request.duration),
+            response: span
+                .filter(|_| request.status == "completed")
+                .and_then(|(start, end)| super::ResponseTiming::new(start, end, false)),
+            interval: span,
         });
     }
     for tool in ledger.tools {
@@ -413,6 +447,7 @@ pub(super) fn stream(
             tokens: None,
             reported_cost: None,
             tools: BTreeMap::from([(tool.id, tool.name)]),
+            response: None,
             interval: interval(tool.started, tool.completed, tool.duration),
         });
     }
@@ -454,4 +489,92 @@ pub(super) fn stream(
         outcome.records_emitted += 1;
     }
     Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source::UsageEvent;
+
+    fn usage(change: &SourceChange) -> Vec<UsageEvent> {
+        let mut events = Vec::new();
+        stream(
+            change,
+            &mut |record| {
+                if let ParsedRecord::Usage(event) = record {
+                    events.push(event);
+                }
+                Ok(())
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        events
+    }
+
+    #[test]
+    fn zcode_resolves_historical_cache_buckets_and_detects_total_only_corrections() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("db.sqlite");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE session(id TEXT PRIMARY KEY, directory TEXT);
+             INSERT INTO session VALUES('s', 'C:/project');
+             CREATE TABLE model_usage(id TEXT PRIMARY KEY, session_id TEXT, started_at INTEGER,
+                 model_id TEXT, status TEXT, input_tokens INTEGER, output_tokens INTEGER,
+                 cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER,
+                 provider_total_tokens INTEGER, computed_total_tokens INTEGER);
+             INSERT INTO model_usage VALUES
+               ('inclusive','s',1,'glm','completed',100,20,40,10,120,170),
+               ('separate','s',2,'glm','completed',100,20,40,10,170,120),
+               ('fallback','s',3,'glm','completed',100,20,40,10,NULL,170),
+               ('cache-only','s',4,'glm','completed',0,20,40,10,NULL,NULL),
+               ('tie','s',5,'glm','completed',100,20,40,10,145,NULL),
+               ('unknown','s',6,'glm','completed',100,20,40,10,NULL,NULL),
+               ('zero','s',7,'glm','completed',100,20,40,10,0,170);",
+        )
+        .unwrap();
+        let discover_one = || discover(&path).unwrap().pop().unwrap();
+        let before = discover_one();
+        let events = usage(&before);
+        assert_eq!(events.len(), 7);
+        let totals: Vec<_> = events
+            .iter()
+            .map(|event| {
+                (
+                    event.fresh_input_tokens,
+                    event.input_tokens,
+                    event.total_tokens,
+                )
+            })
+            .collect();
+        assert_eq!(
+            totals,
+            [
+                (50, 100, 120),
+                (100, 150, 170),
+                (100, 150, 170),
+                (0, 50, 70),
+                (50, 100, 120),
+                (50, 100, 120),
+                (50, 100, 120),
+            ]
+        );
+        assert!(events.iter().all(|event| event.cached_input_tokens == 40
+            && event.cache_write_tokens == 10
+            && event.output_tokens == 20));
+
+        db.execute(
+            "UPDATE model_usage SET provider_total_tokens=170 WHERE id='inclusive'",
+            [],
+        )
+        .unwrap();
+        let corrected = discover_one();
+        assert_eq!(corrected.mtime_ns, before.mtime_ns);
+        assert_eq!(corrected.file_size, before.file_size);
+        assert_ne!(corrected.prefix_hash, before.prefix_hash);
+        assert_eq!(usage(&corrected)[0].total_tokens, 170);
+        assert_eq!(corrected.prefix_hash, discover_one().prefix_hash);
+    }
 }

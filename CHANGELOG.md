@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.4.4 — 2026-12-24
+
+- Codex、Antigravity、OpenCode、Z Code 和 DeepSeek Harness 的 TPS 改用请求响应时间。会话、模型与导出增加计时覆盖率。原有活跃时间统计保持不变。首次同步自动核对可用的历史记录，详见[计时依据](docs/agents.md#响应速度与计时覆盖率)。
+
+## 2.4.3 — 2026-12-24
+
+- 将 Antigravity 的 `gemini-4-hydrogen-tiered` 作为 `gemini-4-hydrogen` 的别名。Schema 18 合并历史用量、会话和价格表条目，保留 Token、费用和计时。新增用量沿用 Hydrogen 标准价估算。
+
+## 2.4.2 — 2026-12-24
+
+- Codex 优先按原生请求计数，识别父会话复制边界和重复的累计通知。支持读取 Zstandard 压缩的归档日志。
+- Schema 17 保存请求计数状态和分段计时来源。增量同步遇到只含正文的恢复文件时保留原有用量。明细过期后追加新请求也保留已有日汇总。
+- 新增 12 个基础型号和 26 条价格记录。补充 OpenAI 长上下文档位，调整 GPT-5.6 Sol 参考价，区分 Gemini Helium 和 Antigravity 的 Hydrogen 平台型号。详见[价格说明](docs/pricing.md)。
+- 修复重算费用时日汇总沿用旧档位的问题。OpenAI 在线检查只读取标准价表。
+- OpenCode 支持独立工具表和新版分支字段。WorkBuddy 和 Z Code 兼容不同的缓存输入口径。详见[来源说明](docs/agents.md)。
+
 ## 2.4.1 — 2026-12-12
 
 - 新增 40 个模型和 54 条价格记录，包含 GPT-6.3 Astra、GLM-5.4、MiniMax M4、Qwen4-35B-A3B 和 Step 5。新增 Meta、Amazon、Mistral AI、阶跃星辰和 TypeSafe 的厂商筛选与参考价。

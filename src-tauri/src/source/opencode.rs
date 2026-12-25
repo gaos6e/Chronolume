@@ -85,6 +85,42 @@ fn session_tables(connection: &Connection) -> AppResult<Vec<&'static str>> {
     Ok(tables)
 }
 
+fn parent_column(connection: &Connection, table: &str) -> AppResult<String> {
+    // New OpenCode forks leave parent_id NULL. They copy the parent's messages
+    // with new IDs but original timestamps, so they need the same history cut.
+    let parent = column(connection, table, "parent_id", "NULL")?;
+    let fork = column(connection, table, "fork_session_id", "NULL")?;
+    Ok(format!(
+        "COALESCE(NULLIF({parent}, ''), NULLIF({fork}, ''))"
+    ))
+}
+
+// Recent v2 builds split assistant content into session_part. Only project the
+// three fields used by the tool counter. Never read tool input or result text.
+fn split_tools(
+    connection: &Connection,
+    session: &str,
+    mut visit: impl FnMut(String, String, String) -> AppResult<()>,
+) -> AppResult<()> {
+    let call = column(connection, "session_part", "call_id", "NULL")?;
+    let mut statement = connection.prepare(&format!(
+        "SELECT message_id,
+                COALESCE(NULLIF({call}, ''), NULLIF(json_extract(data, '$.id'), ''),
+                         'split:' || message_id || ':' || ordinal),
+                json_extract(data, '$.name')
+         FROM session_part
+         WHERE session_id=?1 AND type='tool'
+         ORDER BY message_id, ordinal"
+    ))?;
+    let mut rows = statement.query([session])?;
+    while let Some(row) = rows.next()? {
+        if let Some(name) = row.get::<_, Option<String>>(2)? {
+            visit(row.get(0)?, row.get(1)?, name)?;
+        }
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct Discovery {
     bytes: u64,
@@ -95,13 +131,27 @@ struct Discovery {
 pub(super) fn discover(root: &Path) -> AppResult<Vec<SourceChange>> {
     let mut sessions: BTreeMap<String, Discovery> = BTreeMap::new();
     for path in databases(root)? {
-        let connection = open(&path)?;
+        let mut db = open(&path)?;
+        let connection = db.transaction()?;
+        let mut sources = Vec::new();
+        for table in ["message", "part", "session_message", "session_part"] {
+            if !table_exists(&connection, table)? {
+                continue;
+            }
+            let created = column(&connection, table, "time_created", "0")?;
+            let time = column(&connection, table, "time_updated", &created)?;
+            let sql = format!(
+                "SELECT COUNT(*), COALESCE(SUM(length(data)), 0), COALESCE(MAX({time}), 0)
+                 FROM {table} WHERE session_id=?1"
+            );
+            sources.push((table, connection.prepare(&sql)?));
+        }
         for session_table in session_tables(&connection)? {
-            let parent = column(&connection, session_table, "parent_id", "NULL")?;
+            let parent = parent_column(&connection, session_table)?;
             let archive = column(&connection, session_table, "time_archived", "NULL")?;
             let mut statement = connection.prepare(&format!(
-            "SELECT id, directory, time_created, time_updated, {parent}, {archive} FROM {session_table}"
-        ))?;
+                "SELECT id, directory, time_created, time_updated, {parent}, {archive} FROM {session_table}"
+            ))?;
             let rows = statement.query_map([], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -128,18 +178,25 @@ pub(super) fn discover(root: &Path) -> AppResult<Vec<SourceChange>> {
                     .to_string(),
                 );
                 discovery.stamp = discovery.stamp.max(updated.max(0) as u128);
-                for table in ["message", "part", "session_message"] {
-                    if !table_exists(&connection, table)? {
-                        continue;
-                    }
-                    let time = column(&connection, table, "time_updated", "time_created")?;
-                    let (count, size, updated): (i64, i64, i64) = connection.query_row(
-                    &format!("SELECT COUNT(*), COALESCE(SUM(length(data)), 0), COALESCE(MAX({time}), 0) FROM {table} WHERE session_id=?1"),
-                    [&id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+                for (table, statement) in &mut sources {
+                    let (count, size, updated): (i64, i64, i64) = statement
+                        .query_row([&id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
                     discovery.bytes += size.max(0) as u64;
                     discovery
                         .fingerprint
                         .push_str(&format!("{table}:{count}:{size}:{updated};"));
+                    if *table != "session_part" || count == 0 {
+                        continue;
+                    }
+                    // The envelope timestamp can stay fixed when only a tool
+                    // changes. Fingerprint the projected calls, even for edits
+                    // with the same byte count and unchanged time_updated.
+                    let mut hash = blake3::Hasher::new();
+                    split_tools(&connection, &id, |message, call, name| {
+                        hash.update(json!([message, call, name]).to_string().as_bytes());
+                        Ok(())
+                    })?;
+                    discovery.fingerprint.push_str(&hash.finalize().to_hex());
                 }
             }
         }
@@ -244,14 +301,18 @@ fn message(id: String, data: &Value, fallback: Option<i64>) -> Option<Message> {
     .find(|model| super::normalized::recorded_model(model))
     .unwrap_or("unknown")
     .to_string();
-    let provider = data
-        .get("providerID")
-        .and_then(Value::as_str)
-        .or_else(|| data.pointer("/model/providerID").and_then(Value::as_str))
-        .or_else(|| data.pointer("/model/providerId").and_then(Value::as_str))
-        .unwrap_or("unknown")
-        .trim()
-        .to_ascii_lowercase();
+    let provider = [
+        "/providerID",
+        "/providerId",
+        "/model/providerID",
+        "/model/providerId",
+    ]
+    .iter()
+    .filter_map(|pointer| data.pointer(pointer).and_then(Value::as_str))
+    .find(|provider| super::normalized::recorded_model(provider))
+    .unwrap_or("unknown")
+    .trim()
+    .to_ascii_lowercase();
     let tokens = data.get("tokens").filter(|v| v.is_object()).map(|tokens| {
         let output = number(tokens.get("output"));
         let reasoning = number(tokens.get("reasoning"));
@@ -288,6 +349,9 @@ fn message(id: String, data: &Value, fallback: Option<i64>) -> Option<Message> {
         tokens,
         reported_cost: cost(data.get("cost")),
         tools: BTreeMap::new(),
+        response: timestamp(data.pointer("/time/streamed"))
+            .filter(|end| completed.is_none_or(|completed| *end <= completed))
+            .and_then(|end| super::ResponseTiming::new(time, end, false)),
         interval: completed.filter(|end| *end >= time).map(|end| (time, end)),
     })
 }
@@ -369,32 +433,31 @@ pub(super) fn stream(
     }
     for path in databases(&change.path)? {
         check_cancel(cancel)?;
-        let connection = open(&path)?;
+        let mut db = open(&path)?;
+        // Tool rows and their owning messages must come from the same WAL snapshot.
+        let connection = db.transaction()?;
         for session_table in session_tables(&connection)? {
-            let parent = column(&connection, session_table, "parent_id", "NULL")?;
+            let parent = parent_column(&connection, session_table)?;
             let archive = column(&connection, session_table, "time_archived", "NULL")?;
-            if let Some((directory, created, parent, archive)) = connection
-            .query_row(
-                &format!(
-                    "SELECT directory, time_created, {parent}, {archive} FROM {session_table} WHERE id=?1"
-                ),
-                [id],
-                |row| {
+            let sql = format!(
+                "SELECT directory, time_created, {parent}, {archive} FROM {session_table} WHERE id=?1"
+            );
+            let metadata = connection
+                .query_row(&sql, [id], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, i64>(1)?,
                         row.get::<_, Option<String>>(2)?,
                         row.get::<_, Option<i64>>(3)?,
                     ))
-                },
-            )
-            .optional()?
-        {
-            snapshot.cwd = Some(directory);
-            snapshot.created = Some(created);
-            snapshot.parent = parent.map(|id| format!("opencode:{id}"));
-            snapshot.archived = archive.is_some();
-        }
+                })
+                .optional()?;
+            if let Some((directory, created, parent, archive)) = metadata {
+                snapshot.cwd = Some(directory);
+                snapshot.created = Some(created);
+                snapshot.parent = parent.map(|id| format!("opencode:{id}"));
+                snapshot.archived = archive.is_some();
+            }
         }
         for table in ["message", "session_message"] {
             if !table_exists(&connection, table)? {
@@ -408,7 +471,12 @@ pub(super) fn stream(
             // Extract the whitelist in SQLite. Conversation text and tool inputs never
             // leave the source database, including for the embedded v2 tool parts.
             let sql = format!(
-                "SELECT id, time_created, json_object('modelID', json_extract(data,'$.modelID'), 'providerID', json_extract(data,'$.providerID'), 'model', json_extract(data,'$.model'), 'tokens', json_extract(data,'$.tokens'), 'time', json_extract(data,'$.time'), 'cost', json_extract(data,'$.cost')) FROM {table} WHERE session_id=?1 AND {role}='assistant' AND json_valid(data)"
+                "SELECT id, time_created, json_object(
+                    'modelID', json_extract(data,'$.modelID'), 'modelId', json_extract(data,'$.modelId'),
+                    'providerID', json_extract(data,'$.providerID'), 'providerId', json_extract(data,'$.providerId'),
+                    'model', json_extract(data,'$.model'), 'tokens', json_extract(data,'$.tokens'),
+                    'time', json_extract(data,'$.time'), 'cost', json_extract(data,'$.cost'))
+                 FROM {table} WHERE session_id=?1 AND json_valid(data) AND {role}='assistant'"
             );
             let mut statement = connection.prepare(&sql)?;
             let rows = statement.query_map([id], |row| {
@@ -430,7 +498,10 @@ pub(super) fn stream(
             if table == "session_message" {
                 for content in ["content", "parts"] {
                     let sql = format!(
-                        "SELECT m.id, json_extract(p.value, '$.id'), json_extract(p.value, '$.name') FROM session_message m, json_each(m.data, '$.{content}') p WHERE m.session_id=?1 AND m.type='assistant' AND json_extract(p.value,'$.type')='tool'"
+                        "SELECT m.id, json_extract(p.value, '$.id'), json_extract(p.value, '$.name')
+                         FROM session_message m, json_each(m.data, '$.{content}') p
+                         WHERE m.session_id=?1 AND m.type='assistant' AND p.type='object'
+                           AND json_extract(p.value,'$.type')='tool'"
                     );
                     let mut statement = connection.prepare(&sql)?;
                     let rows = statement.query_map([id], |row| {
@@ -470,6 +541,16 @@ pub(super) fn stream(
                 }
             }
         }
+        if table_exists(&connection, "session_part")? {
+            split_tools(&connection, id, |message, call, name| {
+                check_cancel(cancel)?;
+                if let Some(message) = snapshot.messages.get_mut(&message) {
+                    // Mixed databases can retain the same id in inline content.
+                    message.tools.insert(call, name);
+                }
+                Ok(())
+            })?;
+        }
     }
     // Forks copy the parent's transcript. The child's own work starts at creation.
     if snapshot.parent.is_some() {
@@ -480,4 +561,135 @@ pub(super) fn stream(
         }
     }
     snapshot.emit(change, sink, cancel)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v2_database(root: &Path) -> Connection {
+        let db = Connection::open(root.join("opencode.db")).unwrap();
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE session_v2(id TEXT PRIMARY KEY, directory TEXT, parent_id TEXT,
+                 fork_session_id TEXT, time_created INTEGER, time_updated INTEGER);
+             CREATE TABLE session_message(id TEXT PRIMARY KEY, session_id TEXT, type TEXT,
+                 time_created INTEGER, time_updated INTEGER, data TEXT);
+             CREATE TABLE session_part(message_id TEXT, session_id TEXT, ordinal INTEGER,
+                 type TEXT, call_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT,
+                 PRIMARY KEY(message_id, ordinal));
+             INSERT INTO session_v2 VALUES ('current', 'C:/project', NULL, NULL, 100, 300);",
+        )
+        .unwrap();
+        db
+    }
+
+    fn records(change: &SourceChange) -> Vec<ParsedRecord> {
+        let mut records = Vec::new();
+        stream(
+            change,
+            &mut |record| {
+                records.push(record);
+                Ok(())
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        records
+    }
+
+    fn tool_names(records: &[ParsedRecord]) -> Vec<&str> {
+        records
+            .iter()
+            .filter_map(|record| match record {
+                ParsedRecord::Tool(tool) => Some(tool.tool_name.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn opencode_split_tools_merge_by_call_and_detect_equal_size_wal_edits() {
+        let root = tempfile::tempdir().unwrap();
+        let db = v2_database(root.path());
+        db.execute_batch(
+            r#"INSERT INTO session_message VALUES ('msg', 'current', 'assistant', 150, 300,
+               '{"modelId":"claude-sonnet-4-6","providerId":"Anthropic",
+                 "tokens":{"input":10,"cache":{"read":6,"write":2},"output":4,"reasoning":1,"total":22},
+                 "content":[{"type":"tool","id":"a","name":"read","input":"private-text"}]}');
+               INSERT INTO session_part VALUES
+                 ('msg','current',0,'tool','a',150,300,'{"type":"tool","id":"a","name":"edit","state":{"output":"private-text"}}'),
+                 ('msg','current',1,'tool',NULL,150,300,'{"type":"tool","id":"b","name":"read"}'),
+                 ('msg','current',2,'text',NULL,150,300,'{"type":"text","text":"private-text"}');"#,
+        )
+        .unwrap();
+        let discover_one = || discover(root.path()).unwrap().pop().unwrap();
+        let first = discover_one();
+        assert_eq!(first.prefix_hash, discover_one().prefix_hash);
+        let initial = records(&first);
+        assert!(!format!("{initial:?}").contains("private-text"));
+        assert_eq!(tool_names(&initial), ["edit", "read"]);
+        let usages: Vec<_> = initial
+            .iter()
+            .filter_map(|record| match record {
+                ParsedRecord::Usage(usage) => Some(usage),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(usages.len(), 1);
+        let usage = usages[0];
+        assert_eq!(usage.model_raw, "claude-sonnet-4-6");
+        assert_eq!(usage.model_provider, "anthropic");
+        assert_eq!(
+            (usage.input_tokens, usage.output_tokens, usage.total_tokens),
+            (18, 4, 22)
+        );
+
+        db.execute(
+            "UPDATE session_part SET data=replace(data,'read','edit') WHERE ordinal=1",
+            [],
+        )
+        .unwrap();
+        let edited = discover_one();
+        assert_eq!(first.file_size, edited.file_size);
+        assert_eq!(first.mtime_ns, edited.mtime_ns);
+        assert_ne!(first.prefix_hash, edited.prefix_hash);
+        assert_eq!(tool_names(&records(&edited)), ["edit", "edit"]);
+        db.execute("DELETE FROM session_part WHERE ordinal=1", [])
+            .unwrap();
+        let removed = discover_one();
+        assert_ne!(edited.prefix_hash, removed.prefix_hash);
+        assert_eq!(tool_names(&records(&removed)), ["edit"]);
+    }
+
+    #[test]
+    fn opencode_v2_fork_ignores_copied_parent_messages_and_parts() {
+        let root = tempfile::tempdir().unwrap();
+        let db = v2_database(root.path());
+        db.execute_batch(
+            r#"UPDATE session_v2 SET fork_session_id='original';
+               INSERT INTO session_message VALUES
+                 ('copy','current','assistant',50,80,'{"tokens":{"input":900,"output":20}}'),
+                 ('new','current','assistant',100,200,'{"model":{"id":"gpt-5","providerID":"openai"},"tokens":{"input":10,"output":3}}');
+               INSERT INTO session_part VALUES
+                 ('copy','current',0,'tool','old',50,80,'{"type":"tool","id":"old","name":"edit"}'),
+                 ('new','current',0,'tool','new',100,200,'{"type":"tool","id":"new","name":"read"}');"#,
+        )
+        .unwrap();
+        let change = discover(root.path()).unwrap().pop().unwrap();
+        let parsed = records(&change);
+        assert!(parsed.iter().any(|record| matches!(record,
+            ParsedRecord::SessionAttributes { parent_session_id: Some(parent), .. }
+                if parent == "opencode:original"
+        )));
+        let totals: Vec<_> = parsed
+            .iter()
+            .filter_map(|record| match record {
+                ParsedRecord::Usage(usage) => Some(usage.total_tokens),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(totals, [13]);
+        assert_eq!(tool_names(&parsed), ["read"]);
+    }
 }

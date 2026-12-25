@@ -312,6 +312,7 @@ fn read_steps(
                 tokens,
                 tools,
                 reported_cost: None,
+                response: None,
                 interval: None,
             },
         );

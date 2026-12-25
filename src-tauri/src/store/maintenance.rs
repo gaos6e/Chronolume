@@ -71,6 +71,7 @@ impl UsageStore {
                 "daily_usage_rollups",
                 "session_daily_tool",
                 "session_daily_usage",
+                "session_daily_responses",
                 "session_turn_latencies",
                 "tool_events",
                 "usage_events",

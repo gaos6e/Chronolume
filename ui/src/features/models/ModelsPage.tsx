@@ -12,6 +12,7 @@ import {
   restoreBuiltinPrice,
   saveModelPrice,
 } from '../../api';
+import { TpsValue } from '../../components/TpsValue';
 import { PageControls } from '../../components/PageControls';
 import { QueryStatus } from '../../components/QueryStatus';
 import { ActionFeedback } from '../../components/ActionFeedback';
@@ -19,7 +20,7 @@ import { Dialog } from '../../components/Dialog';
 import { useListState } from '../../lib/useListState';
 import { invalidateUsageData } from '../../lib/queries';
 import { modelVendorLabel } from '../../lib/modelVendors';
-import { formatCost, formatLatency, formatTokens, formatTps } from '../../lib/format';
+import { formatCost, formatLatency, formatTokens } from '../../lib/format';
 import { groupModelPrices, ModelPriceRow, pricingModelId } from './ModelPriceRow';
 import type { ModelPriceInput, UsageFilters } from '../../types';
 
@@ -29,7 +30,7 @@ const EMPTY_PRICE: ModelPriceInput = {
 };
 export function ModelsPage({ filters }: { filters: UsageFilters }) {
   const { t } = useTranslation();
-  const tpsDescription = `${t('模型平均 TPS = 有计时记录的总输出 Token ÷ 总活跃秒数，按时长加权。')} ${t('TPS = 输出 Token（含推理）÷ 活跃秒数；活跃时长包含工具调用等等待。')} ${t('已扣除可识别的用户答复等待。')} ${t('进行中轮次按最新日志估算活跃时长，结束后更新为正式计时。')}`;
+  const tpsDescription = `${t('TPS = 已计时的输出 Token（含推理）÷ 对应请求的累计响应秒数，按时长加权。包含首字等待，排除可识别的工具执行和用户等待。')} ${t('覆盖率按已计时输出占全部输出的比例计算。')} ${t('模型显示当前筛选范围内的统计。')}`;
   const latencyDescription = t('平均首字延迟取原生计时样本的算术平均值。Antigravity 按模型生成请求取样。');
   const latencyTitle = (count: number) => `${latencyDescription} ${t('有效样本：{{count}}', { count })} ${t('模型显示当前筛选范围内的统计。')}`;
   const queryClient = useQueryClient();
@@ -41,7 +42,10 @@ export function ModelsPage({ filters }: { filters: UsageFilters }) {
   const [updatePreview, setUpdatePreview] = useState<Awaited<ReturnType<typeof previewPriceUpdate>>>();
   const request = { filters, search: list.querySearch, sort: list.sort, descending: list.descending, page: list.page, pageSize: 30 };
   const models = useQuery({ queryKey: ['models', request], queryFn: () => getModels(request), placeholderData: keepPreviousData });
-  const prices = useQuery({ queryKey: ['model-prices'], queryFn: () => listModelPrices(true), enabled: tab === 'prices' });
+  const hydrogenId = 'gemini-4-hydrogen';
+  const hasHydrogen = models.data?.items.some((model) => model.model === hydrogenId) ?? false;
+  const prices = useQuery({ queryKey: ['model-prices'], queryFn: () => listModelPrices(true), enabled: tab === 'prices' || hasHydrogen });
+  const hydrogenEstimate = prices.data?.some((price) => price.pricingId === hydrogenId && price.isBuiltin && !price.isOverridden && !price.isDeleted);
   const priceProviders = [...new Set(prices.data?.map((price) => price.provider) ?? [])].sort();
   const priceGroups = groupModelPrices(prices.data ?? []);
   const needle = priceSearch.trim().toLowerCase();
@@ -93,11 +97,12 @@ export function ModelsPage({ filters }: { filters: UsageFilters }) {
           <tbody>{models.data.items.map((model) => {
             const priceModel = model.pricingModelId && pricingModelId(model.pricingModelId);
             return <tr key={model.model}>
-              <td><strong>{model.model}</strong>{priceModel !== model.model && <small>{priceModel ? `${t('计价')} ${priceModel}` : t('未匹配价格')}</small>}</td>
+              <td><strong>{model.model}</strong>{priceModel !== model.model && <small>{priceModel ? `${t('计价')} ${priceModel}` : t('未匹配价格')}</small>}
+                {priceModel === hydrogenId && hydrogenEstimate && <small>{t('按 Hydrogen 标准价估算')}</small>}</td>
               <td>{model.sessionCount.toLocaleString()}</td><td>{formatTokens(model.freshInputTokens)}</td>
               <td>{formatTokens(model.cachedInputTokens)}{(model.cacheWriteTokens ?? 0) > 0 && <small>{t('写入')} {formatTokens(model.cacheWriteTokens ?? 0)}</small>}</td><td>{formatTokens(model.outputTokens)}</td>
               <td>{formatTokens(model.reasoningTokens)}</td>
-              <td className="tps-value" title={tpsDescription}>{formatTps(model.averageTokensPerSecond)}</td>
+              <td className="tps-value"><TpsValue value={model.averageTokensPerSecond} timing={model.tpsTiming} description={tpsDescription} /></td>
               <td className="tps-value" title={latencyTitle(model.firstTokenLatencySampleCount)}>{formatLatency(model.averageFirstTokenLatencyMs)}</td>
               <td>{model.cacheHitRate == null ? '—' : `${(model.cacheHitRate * 100).toFixed(1)}%`}</td>
               <td>{formatCost(model.estimatedCostMicrousd)}{model.unpricedEventCount > 0 && <small className="warning-copy">{t('部分未定价')}</small>}</td>

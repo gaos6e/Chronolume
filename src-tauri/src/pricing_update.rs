@@ -3,7 +3,6 @@ use std::time::Duration;
 
 use chrono::Utc;
 use parking_lot::Mutex;
-use regex::Regex;
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -71,7 +70,7 @@ impl PriceUpdateService {
             .build()
             .map_err(|_| network_error())?;
         let response = client
-            .get(OFFICIAL_PRICING_SOURCE)
+            .get(format!("{OFFICIAL_PRICING_SOURCE}.md"))
             .send()
             .await
             .map_err(|_| network_error())?;
@@ -97,9 +96,9 @@ impl PriceUpdateService {
                 "官方价格页响应超出安全上限",
             ));
         }
-        let html = std::str::from_utf8(&bytes)
+        let markdown = std::str::from_utf8(&bytes)
             .map_err(|_| AppError::new("pricing_parse_failed", "官方价格页编码无效"))?;
-        let rows = parse_official_pricing(html)?;
+        let rows = parse_official_pricing(markdown)?;
         let current_by_id: HashMap<_, _> = current
             .iter()
             .filter(|price| price.provider == "openai")
@@ -171,45 +170,93 @@ impl PriceUpdateService {
     }
 }
 
-fn parse_official_pricing(html: &str) -> AppResult<Vec<TrustedPriceRow>> {
-    let row_pattern = Regex::new(
-        r#"\[1,\[\[0,&quot;([^\"\[\]]+?)&quot;\],\[0,([^\]]+)\],\[0,([^\]]+)\],\[0,([^\]]+)\],\[0,([^\]]+)\]\]\]"#,
-    )
-    .map_err(|_| AppError::new("pricing_parse_failed", "价格解析器初始化失败"))?;
-    let mut rows = BTreeMap::new();
-    for captures in row_pattern.captures_iter(html) {
-        let raw_model = captures.get(1).map_or("", |value| value.as_str());
-        let pricing_id = decode_model_id(raw_model);
-        if !is_openai_model_id(&pricing_id) || canonical_pricing_id(&pricing_id) != pricing_id {
-            continue;
-        }
-        let Some(input) = parse_price(captures.get(2).map_or("", |value| value.as_str())) else {
-            continue;
-        };
-        let Some(output) = parse_price(captures.get(5).map_or("", |value| value.as_str())) else {
-            continue;
-        };
-        let Some(cache_read) = parse_price(captures.get(3).map_or("", |value| value.as_str()))
-        else {
-            // 缓存读取价格缺失时不能用虚假的 $0；该模型保持现有价格或未定价。
-            continue;
-        };
-        let cache_write = parse_price(captures.get(4).map_or("", |value| value.as_str()));
-        rows.entry(pricing_id.clone()).or_insert(TrustedPriceRow {
-            provider: "openai".to_string(),
-            display_name: official_display_name(&pricing_id),
-            pricing_id,
-            input_per_million_usd: input,
-            output_per_million_usd: output,
-            cache_read_per_million_usd: cache_read,
-            cache_write_per_million_usd: cache_write,
-        });
-    }
-    if rows.len() < 8 {
-        return Err(AppError::new(
+fn parse_official_pricing(markdown: &str) -> AppResult<Vec<TrustedPriceRow>> {
+    const SHORT_LONG: &[&str] = &[
+        "Model",
+        "Short context input",
+        "Short context output",
+        "Short context cached input",
+        "Short context 30m write",
+        "Short context 12h write",
+        "Long context input",
+        "Long context output",
+        "Long context cached input",
+        "Long context 30m write",
+        "Long context 12h write",
+    ];
+    const FLAT: &[&str] = &["Model", "Input", "Output", "Cached input"];
+    let invalid = || {
+        AppError::new(
             "pricing_parse_failed",
             "官方价格页格式已变化，未应用任何更新",
-        ));
+        )
+    };
+    let mut lines = markdown.lines().map(str::trim);
+    if !lines.any(|line| line == "### Standard pricing data") {
+        return Err(invalid());
+    }
+    let mut width = 0;
+    let mut rows = BTreeMap::new();
+    for line in lines.filter(|line| !line.is_empty()) {
+        // Stop before Fast, Batch and other service tiers, even if they use the same columns.
+        if !line.starts_with('|') {
+            break;
+        }
+        let fields: Vec<_> = line.trim_matches('|').split('|').map(str::trim).collect();
+        if fields == SHORT_LONG || fields == FLAT {
+            width = fields.len();
+            continue;
+        }
+        if fields.len() != width {
+            return Err(invalid());
+        }
+        if fields.iter().all(|cell| *cell == "---") {
+            continue;
+        }
+        let base = fields[0]
+            .strip_suffix(" (<272K context length)")
+            .unwrap_or(fields[0]);
+        if !is_openai_model_id(base) || canonical_pricing_id(base) != base {
+            continue;
+        }
+        for start in if width == SHORT_LONG.len() {
+            &[1, 6][..]
+        } else {
+            &[1][..]
+        } {
+            let pricing_id = if *start == 6 {
+                // The threshold must be explicitly supported by the bundled catalog.
+                if !crate::pricing::official::has_long_tier("openai", base) {
+                    continue;
+                }
+                format!("{base}@long")
+            } else {
+                base.to_owned()
+            };
+            if fields[start + 2] == "-" {
+                continue;
+            }
+            let write = if width == FLAT.len() || fields[start + 3] == "-" {
+                None
+            } else {
+                Some(parse_price(fields[start + 3]).ok_or_else(invalid)?)
+            };
+            let row = TrustedPriceRow {
+                provider: "openai".into(),
+                display_name: official_display_name(&pricing_id),
+                pricing_id: pricing_id.clone(),
+                input_per_million_usd: parse_price(fields[*start]).ok_or_else(invalid)?,
+                output_per_million_usd: parse_price(fields[start + 1]).ok_or_else(invalid)?,
+                cache_read_per_million_usd: parse_price(fields[start + 2]).ok_or_else(invalid)?,
+                cache_write_per_million_usd: write,
+            };
+            if rows.insert(pricing_id, row).is_some() {
+                return Err(invalid());
+            }
+        }
+    }
+    if rows.keys().filter(|id| !id.contains('@')).count() < 8 {
+        return Err(invalid());
     }
     Ok(rows.into_values().collect())
 }
@@ -234,28 +281,22 @@ pub(crate) fn official_display_name(pricing_id: &str) -> String {
     }
 }
 
-fn decode_model_id(raw: &str) -> String {
-    raw.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&")
-        .split(" (")
-        .next()
-        .unwrap_or(raw)
-        .trim()
-        .to_ascii_lowercase()
-}
-
 fn is_openai_model_id(value: &str) -> bool {
-    value.starts_with("gpt-")
-        || value
-            .strip_prefix('o')
-            .and_then(|rest| rest.chars().next())
-            .is_some_and(|character| character.is_ascii_digit())
+    !value.is_empty()
+        && value.len() < 100
+        && value
+            .bytes()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, b'-' | b'.'))
+        && (value.starts_with("gpt-")
+            || value
+                .strip_prefix('o')
+                .and_then(|rest| rest.chars().next())
+                .is_some_and(|ch| ch.is_ascii_digit()))
 }
 
 fn parse_price(raw: &str) -> Option<String> {
-    let value = raw.trim().trim_matches('&').trim_matches('"');
-    if value.contains("quot") || value == "-" {
+    let value = raw.strip_prefix('$')?;
+    if !value.bytes().all(|ch| ch.is_ascii_digit() || ch == b'.') {
         return None;
     }
     value
@@ -265,10 +306,24 @@ fn parse_price(raw: &str) -> Option<String> {
 }
 
 fn same_prices(left: &TrustedPriceRow, right: &TrustedPriceRow) -> bool {
-    left.input_per_million_usd == right.input_per_million_usd
-        && left.output_per_million_usd == right.output_per_million_usd
-        && left.cache_read_per_million_usd == right.cache_read_per_million_usd
-        && left.cache_write_per_million_usd == right.cache_write_per_million_usd
+    let equal = |a: &str, b: &str| {
+        matches!((a.parse::<rust_decimal::Decimal>(), b.parse::<rust_decimal::Decimal>()),
+            (Ok(a), Ok(b)) if a == b)
+    };
+    equal(&left.input_per_million_usd, &right.input_per_million_usd)
+        && equal(&left.output_per_million_usd, &right.output_per_million_usd)
+        && equal(
+            &left.cache_read_per_million_usd,
+            &right.cache_read_per_million_usd,
+        )
+        && match (
+            &left.cache_write_per_million_usd,
+            &right.cache_write_per_million_usd,
+        ) {
+            (Some(a), Some(b)) => equal(a, b),
+            (None, None) => true,
+            _ => false,
+        }
 }
 
 fn network_error() -> AppError {
@@ -282,62 +337,101 @@ fn network_error() -> AppError {
 mod tests {
     use super::*;
 
+    const SAMPLE: &str = r#"### Standard pricing data
+| Model | Short context input | Short context output | Short context cached input | Short context 30m write | Short context 12h write | Long context input | Long context output | Long context cached input | Long context 30m write | Long context 12h write |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| gpt-5.6-sol | $5.00 | $30.00 | $0.50 | $6.25 | $12.50 | $10.00 | $45.00 | $1.00 | $12.50 | $25.00 |
+| gpt-5.5 (<272K context length) | $5 | $30 | $0.50 | - | - | $10 | $45 | $1 | - | - |
+| Model | Input | Output | Cached input |
+| --- | --- | --- | --- |
+| gpt-5.4-mini | $0.75 | $4.50 | $0.075 |
+| gpt-5.4-nano | $0.20 | $1.25 | $0.02 |
+| gpt-5.2 | $1.75 | $14.00 | $0.175 |
+| gpt-5.2-pro | $21.00 | $168.00 | - |
+| gpt-5.1 | $1.25 | $10.00 | $0.125 |
+| gpt-4.1 | $2 | $8 | $0.5 |
+| gpt-4.1-mini | $0.40 | $1.60 | $0.10 |
+| external-model | $0 | $0 | $0 |
+### Fast pricing data
+| gpt-4.1 | $4 | $16 | $1 |
+"#;
+    #[test]
+    #[ignore = "explicit online verification of the public pricing endpoint"]
+    fn live_standard_price_preview_does_not_modify_local_rates() {
+        let store = crate::store::UsageStore::open_in_memory().unwrap();
+        store.seed_builtin_prices().unwrap();
+        let service = PriceUpdateService::default();
+        let prices = store.model_prices(false).unwrap();
+        let preview = tauri::async_runtime::block_on(service.preview(&prices)).unwrap();
+        let (_, rows) = service.take(&preview.preview_id).unwrap();
+        assert!(rows.iter().any(|r| r.pricing_id.ends_with("@long")));
+        assert!(rows.iter().any(|r| r.pricing_id == "gpt-5.4-mini"));
+        assert_eq!(preview.unchanged_count + preview.changes.len(), rows.len());
+        assert_eq!(store.model_prices(false).unwrap().len(), prices.len());
+        println!(
+            "Verified {} public rows, {} differences.",
+            rows.len(),
+            preview.changes.len()
+        );
+    }
+
     #[test]
     fn parses_only_safe_openai_rows_from_official_shape() {
-        let html = r#"rows&quot;:[1,[[1,[[0,&quot;gpt-5.6-sol&quot;],[0,5],[0,0.5],[0,6.25],[0,30]]],[1,[[0,&quot;gpt-5.6-terra&quot;],[0,2.5],[0,0.25],[0,3.125],[0,15]]],[1,[[0,&quot;gpt-5.6-luna&quot;],[0,1],[0,0.1],[0,1.25],[0,6]]],[1,[[0,&quot;gpt-5.5 (&lt;272K context length)&quot;],[0,5],[0,0.5],[0,&quot;-&quot;],[0,30]]],[1,[[0,&quot;gpt-5.4&quot;],[0,2.5],[0,0.25],[0,&quot;-&quot;],[0,15]]],[1,[[0,&quot;gpt-5.2&quot;],[0,1.75],[0,0.175],[0,&quot;-&quot;],[0,14]]],[1,[[0,&quot;gpt-5&quot;],[0,1.25],[0,0.125],[0,&quot;-&quot;],[0,10]]],[1,[[0,&quot;o3&quot;],[0,2],[0,0.5],[0,&quot;-&quot;],[0,8]]],[1,[[0,&quot;external-model&quot;],[0,1],[0,1],[0,1],[0,1]]]]"#;
-        let rows = parse_official_pricing(html).unwrap();
-        assert_eq!(rows.len(), 8);
-        let sol = rows
-            .iter()
-            .find(|row| row.pricing_id == "gpt-5.6-sol")
-            .unwrap();
-        assert_eq!(sol.cache_write_per_million_usd.as_deref(), Some("6.25"));
-        let gpt_55 = rows.iter().find(|row| row.pricing_id == "gpt-5.5").unwrap();
-        assert_eq!(gpt_55.cache_write_per_million_usd, None);
+        let rows = parse_official_pricing(SAMPLE).unwrap();
+        assert_eq!(rows.len(), 10);
+        let find = |id: &str| rows.iter().find(|row| row.pricing_id == id).unwrap();
+        assert_eq!(
+            find("gpt-5.6-sol").cache_write_per_million_usd.as_deref(),
+            Some("6.25")
+        );
+        assert_eq!(
+            find("gpt-5.6-sol@long")
+                .cache_write_per_million_usd
+                .as_deref(),
+            Some("12.5")
+        );
+        assert_eq!(find("gpt-5.5").cache_write_per_million_usd, None);
+        assert_eq!(find("gpt-4.1").input_per_million_usd, "2");
+        assert!(
+            rows.iter()
+                .all(|row| !row.pricing_id.contains("external") && row.pricing_id != "gpt-5.2-pro")
+        );
         assert_eq!(official_display_name("gpt-6-sol"), "GPT-6 Sol");
         assert_eq!(official_display_name("gpt-6-luna"), "GPT-6 Luna");
     }
 
     #[test]
-    fn skips_incompatible_rows_without_swallowing_the_next_model() {
-        let mut html =
-            String::from(r#"[1,[[0,&quot;gpt-5.4-mini&quot;],[0,0.75],[0,0.075],[0,4.5]]]"#);
-        html.push_str(r#"[1,[[0,&quot;gpt-6.1-terra&quot;],[0,1],[0,0.05],[0,1.25],[0,5]]]"#);
-        for model in [
-            "gpt-6.1-sol",
-            "gpt-6-astra",
-            "gpt-6-sol",
-            "gpt-6-luna",
-            "gpt-5.6-sol",
-            "gpt-5.6-terra",
-            "gpt-5.6-luna",
-            "o3",
-        ] {
-            html.push_str(&format!(
-                "[1,[[0,&quot;{model}&quot;],[0,2],[0,0.1],[0,2.5],[0,10]]]"
-            ));
-        }
-        // The official page lists Standard first, followed by discounted tiers.
-        html.push_str(r#"[1,[[0,&quot;gpt-6.1-terra&quot;],[0,0.5],[0,0.025],[0,0.625],[0,2.5]]]"#);
-        let rows = parse_official_pricing(&html).unwrap();
-        assert_eq!(rows.len(), 9);
-        assert!(rows.iter().all(|row| !row.pricing_id.contains('[')));
-        assert!(rows.iter().all(|row| row.pricing_id != "gpt-5.4-mini"));
+    fn compares_prices_numerically_but_keeps_missing_distinct_from_zero() {
+        let rows = parse_official_pricing(SAMPLE).unwrap();
         let sol = rows
             .iter()
-            .find(|row| row.pricing_id == "gpt-6.1-sol")
+            .find(|row| row.pricing_id == "gpt-5.6-sol")
             .unwrap();
-        assert_eq!(sol.display_name, "GPT-6.1 Sol");
-        assert_eq!(sol.cache_read_per_million_usd, "0.1");
-        assert_eq!(sol.cache_write_per_million_usd.as_deref(), Some("2.5"));
-        let terra = rows
-            .iter()
-            .find(|row| row.pricing_id == "gpt-6.1-terra")
-            .unwrap();
-        assert_eq!(terra.display_name, "GPT-6.1 Terra");
-        assert_eq!(terra.input_per_million_usd, "1");
-        assert_eq!(terra.output_per_million_usd, "5");
-        assert_eq!(terra.cache_read_per_million_usd, "0.05");
-        assert_eq!(terra.cache_write_per_million_usd.as_deref(), Some("1.25"));
+        let mut same = sol.clone();
+        same.cache_read_per_million_usd = "0.500".into();
+        same.cache_write_per_million_usd = Some("6.2500".into());
+        assert!(same_prices(sol, &same));
+        same.cache_write_per_million_usd = Some("6.26".into());
+        assert!(!same_prices(sol, &same));
+        let mut absent = same.clone();
+        absent.cache_write_per_million_usd = None;
+        same.cache_write_per_million_usd = Some("0".into());
+        assert!(!same_prices(&same, &absent));
+    }
+
+    #[test]
+    fn refuses_misaligned_rows_and_ambiguous_or_discounted_tables() {
+        for (old, new) in [
+            ("Standard", "Fast"),
+            ("$0.075", "$-1"),
+            ("$1.25 | $0.02", "$1.25"),
+            ("gpt-5.4-mini", "gpt-5.4-nano"),
+            ("Short context input", "Unknown column"),
+        ] {
+            assert!(
+                parse_official_pricing(&SAMPLE.replace(old, new)).is_err(),
+                "{old}"
+            );
+        }
     }
 }

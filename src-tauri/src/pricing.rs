@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 pub mod official;
 
 pub const OFFICIAL_PRICING_SOURCE: &str = "https://developers.openai.com/api/docs/pricing";
-pub const BUILTIN_PRICING_REVISION: i64 = 2_026_121_201;
+pub const BUILTIN_PRICING_REVISION: i64 = 2_026_122_401;
 pub const ANTHROPIC_PRICING_SOURCE: &str =
     "https://platform.claude.com/docs/en/about-claude/pricing";
 
@@ -60,16 +60,6 @@ pub struct PricingCatalog {
 
 pub fn builtin_model_prices() -> Vec<ModelPrice> {
     let mut prices: Vec<_> = [
-        ("gpt-6.1-sol", "2", "10", "0.1", Some("2.5")),
-        ("gpt-6.1-terra", "1", "5", "0.05", Some("1.25")),
-        ("gpt-6-astra", "10", "50", "1", Some("12.5")),
-        ("gpt-6-sol", "2", "10", "0.2", Some("2.5")),
-        ("gpt-6-luna", "0.1", "0.5", "0.01", Some("0.125")),
-        ("gpt-5.6-sol", "4", "20", "0.4", Some("5")),
-        ("gpt-5.6-terra", "2", "12", "0.2", Some("2.5")),
-        ("gpt-5.6-luna", "0.2", "1.2", "0.02", Some("0.25")),
-        ("gpt-5.5", "5", "30", "0.5", None),
-        ("gpt-5.4", "2.5", "15", "0.25", None),
         ("gpt-5.4-mini", "0.75", "4.5", "0.075", None),
         ("gpt-5.4-nano", "0.2", "1.25", "0.02", None),
         ("gpt-5.3-codex", "1.75", "14", "0.175", None),
@@ -244,7 +234,7 @@ impl PricingCatalog {
                 && !official::cache_read_known(&price.provider, &price.pricing_id))
             || (tokens.cache_write_1h > 0
                 && !matches!(price.provider.as_str(), "anthropic" | "moonshotai")
-                && price.pricing_id != "qwen4-35b-a3b")
+                && !matches!(price.pricing_id.as_str(), "qwen4-35b-a3b" | "qwen4-max"))
             || (tokens.cache_write > 0 && price.cache_write_per_million_usd.is_none())
         {
             return PriceQuote::Unpriced;
@@ -558,6 +548,10 @@ fn strip_effort_label(value: &str) -> Option<&str> {
                 || base.starts_with("claude-")
                 || (base.starts_with("gpt-") && !base.ends_with("-codex"))
                 || base.starts_with("gemini-4-")
+                || matches!(
+                    base,
+                    "gemini-helium" | "kimi-k3.2-flash" | "kimi-k3-2-flash"
+                )
         }
         _ => false,
     };
@@ -663,14 +657,14 @@ mod tests {
         let catalog = PricingCatalog::new(builtin_model_prices());
         let tokens = PriceableTokens {
             cache_write_1h: 0,
-            fresh_input: 1_000_000,
-            cached_input: 1_000_000,
-            output: 1_000_000,
-            cache_write: 1_000_000,
+            fresh_input: 10_000,
+            cached_input: 10_000,
+            output: 10_000,
+            cache_write: 10_000,
         };
         assert!(matches!(
             catalog.quote("openai", "gpt-6-astra", tokens),
-            PriceQuote::Priced { pricing_id, total_microusd: 73_500_000, .. }
+            PriceQuote::Priced { pricing_id, total_microusd: 735_000, .. }
                 if pricing_id == "gpt-6-astra"
         ));
     }
@@ -680,19 +674,19 @@ mod tests {
         let catalog = PricingCatalog::new(builtin_model_prices());
         let tokens = PriceableTokens {
             cache_write_1h: 0,
-            fresh_input: 1_000_000,
-            cached_input: 1_000_000,
-            output: 1_000_000,
-            cache_write: 1_000_000,
+            fresh_input: 10_000,
+            cached_input: 10_000,
+            output: 10_000,
+            cache_write: 10_000,
         };
         assert!(matches!(
             catalog.quote("openai", "gpt-6-sol", tokens),
-            PriceQuote::Priced { pricing_id, total_microusd: 14_700_000, .. }
+            PriceQuote::Priced { pricing_id, total_microusd: 147_000, .. }
                 if pricing_id == "gpt-6-sol"
         ));
         assert!(matches!(
             catalog.quote("openai", "gpt-6-luna", tokens),
-            PriceQuote::Priced { pricing_id, total_microusd: 735_000, .. }
+            PriceQuote::Priced { pricing_id, total_microusd: 7_350, .. }
                 if pricing_id == "gpt-6-luna"
         ));
     }
@@ -702,17 +696,17 @@ mod tests {
         let catalog = PricingCatalog::new(builtin_model_prices());
         let tokens = PriceableTokens {
             cache_write_1h: 0,
-            fresh_input: 1_000_000,
-            cached_input: 1_000_000,
-            output: 1_000_000,
-            cache_write: 1_000_000,
+            fresh_input: 10_000,
+            cached_input: 10_000,
+            output: 10_000,
+            cache_write: 10_000,
         };
         for (model, expected_cost) in [
-            ("gpt-6.1-sol", 14_600_000),
-            ("gpt-6.1-terra", 7_300_000),
-            ("gpt-5.6-sol", 29_400_000),
-            ("gpt-5.6-terra", 16_700_000),
-            ("gpt-5.6-luna", 1_670_000),
+            ("gpt-6.1-sol", 146_000),
+            ("gpt-6.1-terra", 73_000),
+            ("gpt-5.6-sol", 417_500),
+            ("gpt-5.6-terra", 167_000),
+            ("gpt-5.6-luna", 16_700),
         ] {
             assert_eq!(
                 catalog.quote("openai", model, tokens),
@@ -883,6 +877,100 @@ mod tests {
     }
 
     #[test]
+    fn december_price_changes_respect_request_and_date_boundaries() {
+        let catalog = PricingCatalog::new(builtin_model_prices());
+        let mut t = PriceableTokens {
+            fresh_input: 2_000,
+            cached_input: 269_000,
+            cache_write: 1_000,
+            cache_write_1h: 0,
+            output: 1_000,
+        };
+        assert!(matches!(
+            catalog.quote("openai", "gpt-5.6-sol", t),
+            PriceQuote::Priced {
+                total_microusd: 180_750,
+                ..
+            }
+        ));
+        t.fresh_input += 1;
+        assert!(matches!(
+            catalog.quote("openai", "gpt-5.6-sol", t),
+            PriceQuote::Priced {
+                total_microusd: 346_510,
+                ..
+            }
+        ));
+        for (iso, cost) in [
+            ("2026-12-31T23:59:59Z", 21_000),
+            ("2027-01-01T00:00:00Z", 42_000),
+        ] {
+            assert!(
+                matches!(catalog.quote_at("typesafe","jev-1.16.0",usage(1_000_000),at(iso)),
+                PriceQuote::Priced { total_microusd,.. } if total_microusd == cost)
+            );
+        }
+        let peak =
+            |iso| catalog.quote_at("deepseek", "deepseek-v4.1-flash-1214", usage(1000), at(iso));
+        assert!(
+            matches!(peak("2027-02-08T02:00:00Z"), PriceQuote::Priced { pricing_id,.. } if pricing_id.contains('@'))
+        );
+        assert!(
+            matches!(peak("2027-02-15T02:00:00Z"), PriceQuote::Priced { pricing_id,.. } if !pricing_id.contains('@'))
+        );
+    }
+
+    #[test]
+    fn hydrogen_tiered_shares_identity_and_both_price_periods() {
+        let alias = "gemini-4-hydrogen-tiered";
+        let base = "gemini-4-hydrogen";
+        assert_eq!(canonical_model_name(alias), base);
+        assert_eq!(
+            canonical_model_name("Antigravity/Gemini-4-Hydrogen-Tiered"),
+            base
+        );
+        assert_eq!(
+            canonical_pricing_id(&format!("{alias}@cache-write")),
+            "gemini-4-hydrogen@cache-write"
+        );
+        assert!(
+            official::description("google", base)
+                .unwrap()
+                .contains("标准价估算")
+        );
+        let prices = builtin_model_prices();
+        assert!(!prices.iter().any(|p| p.pricing_id.starts_with(alias)));
+        let catalog = PricingCatalog::new(prices);
+        let start = at("2027-01-12T00:00:00Z");
+        let writes = PriceableTokens {
+            cache_write: 100_000,
+            ..usage(1_000_000)
+        };
+        for (model, provider) in [(base, "google"), (alias, "antigravity")] {
+            assert_eq!(
+                catalog.quote_at(provider, model, usage(1_000_000), start - 1),
+                PriceQuote::Priced {
+                    pricing_id: base.into(),
+                    revision: BUILTIN_PRICING_REVISION,
+                    total_microusd: 1_500_000,
+                }
+            );
+            assert_eq!(
+                catalog.quote_at(provider, model, writes, start - 1),
+                PriceQuote::Unpriced
+            );
+            assert_eq!(
+                catalog.quote_at(provider, model, writes, start),
+                PriceQuote::Priced {
+                    pricing_id: "gemini-4-hydrogen@cache-write".into(),
+                    revision: BUILTIN_PRICING_REVISION,
+                    total_microusd: 1_687_500,
+                }
+            );
+        }
+    }
+
+    #[test]
     fn platform_labels_share_model_identity_and_official_rates() {
         let catalog = PricingCatalog::new(builtin_model_prices());
         for (alias, model, expected) in [
@@ -922,7 +1010,7 @@ mod tests {
             for provider in ["workbuddy", "opencode", "custom", "unknown"] {
                 assert!(
                     matches!(
-                        catalog.quote(provider, alias, usage(1_000_000)),
+                        catalog.quote_summary(provider, alias, usage(1_000_000), model),
                         PriceQuote::Priced { pricing_id, total_microusd, .. }
                             if pricing_id == model && total_microusd == expected
                     ),
@@ -1025,6 +1113,9 @@ mod tests {
             ("meta", "muse-ember-1.0", 200001, 0.1, 0.3),
             ("openai", "gpt-6.2-astra", 272001, 8.0, 16.0),
             ("openai", "gpt-6.2-sol", 272001, 2.0, 4.0),
+            ("openai", "gpt-6.1-sol", 272001, 2.0, 4.0),
+            ("openai", "gpt-5.6-sol", 272001, 5.0, 10.0),
+            ("openai", "gpt-5.5", 272001, 5.0, 10.0),
             ("google", "gemini-2.5-pro", 200001, 1.25, 2.5),
             ("minimax", "minimax-m3", 512001, 0.3, 0.6),
             ("alibaba", "qwen3.7-plus", 256001, 0.4, 1.2),
